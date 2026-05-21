@@ -336,7 +336,7 @@ export default function ProjectCreate() {
                 />
               </div>
               <p style={{ margin: '5px 0 0', fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.5 }}>
-                How many independent sample groups to analyse per dimension. 1 = standard. Higher values cover more ratings at the cost of extra LLM calls; auto-reduces when ratings are too few.
+                How many independent sample groups to analyse per dimension. Higher values cover more ratings at the cost of extra LLM calls; auto-reduces when ratings are too few.
               </p>
             </div>
 

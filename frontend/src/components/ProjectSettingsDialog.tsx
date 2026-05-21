@@ -306,7 +306,7 @@ export default function ProjectSettingsDialog({ project, onClose }: Props) {
                     />
                   </div>
                   <p style={{ margin: '5px 0 0', fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.5 }}>
-                    How many independent sample groups to analyse per dimension before synthesising a final summary. 1 = current behaviour. Higher values cover more of your ratings at the cost of extra LLM calls (passes + 1 calls per dimension). Effective only when ratings ≥ passes × 10 — the system reduces passes automatically if there are not enough ratings.
+                    How many independent sample groups to analyse per dimension before synthesising a final summary. Higher values cover more of your ratings at the cost of extra LLM calls (passes + 1 calls per dimension). Effective only when ratings ≥ passes × 10 — the system reduces passes automatically if there are not enough ratings.
                   </p>
                 </div>
 
