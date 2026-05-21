@@ -138,7 +138,8 @@ def register(
 
     kdf_salt = uuid.uuid4().hex + uuid.uuid4().hex
     argon2_hash = _ph.hash(body.password)
-    db_key = _derive_key(body.password, kdf_salt)
+    cfg = get_config()
+    db_key = "" if not cfg.encrypt_user_data else _derive_key(body.password, kdf_salt)
 
     user = UserRow(
         id=str(uuid.uuid4()),
@@ -273,7 +274,8 @@ def login(
     if not getattr(user, "email_confirmed", True):
         raise HTTPException(status_code=403, detail="Email address not confirmed. Check your inbox.")
 
-    db_key = _derive_key(body.password, user.kdf_salt)
+    cfg = get_config()
+    db_key = "" if not cfg.encrypt_user_data else _derive_key(body.password, user.kdf_salt)
     token = _make_token(user, db_key)
     _set_cookie(response, token)
     return _user_response(user)
@@ -323,10 +325,12 @@ def change_password(
     _check_password_strength(body.new_password)
 
     new_salt = uuid.uuid4().hex + uuid.uuid4().hex
-    new_db_key = _derive_key(body.new_password, new_salt)
-
-    # Re-encrypt the user's SQLCipher DB with the new key
-    rekey_user_db(user.id, user.db_key, new_db_key)
+    cfg = get_config()
+    if cfg.encrypt_user_data:
+        new_db_key = _derive_key(body.new_password, new_salt)
+        rekey_user_db(user.id, user.db_key, new_db_key)
+    else:
+        new_db_key = ""
 
     row.argon2_hash = _ph.hash(body.new_password)
     row.kdf_salt = new_salt
@@ -542,28 +546,38 @@ def _verify_oauth_state(state: str, jwt_secret: str) -> bool:
 def _find_or_create_oauth_user(
     provider: str, provider_id: str, email: str, session: Session, config,
 ) -> tuple[UserRow, str]:
+    encrypt = get_config().encrypt_user_data
+
     existing = session.query(UserRow).filter_by(
         oauth_provider=provider, oauth_provider_id=provider_id
     ).first()
     if existing:
+        if not encrypt:
+            return existing, ""
         db_key = _unwrap_oauth_db_key(existing.oauth_db_key_enc, config.jwt_secret)
         return existing, db_key
 
     by_email = session.query(UserRow).filter_by(email=email).first()
     if by_email:
-        if not by_email.oauth_db_key_enc:
+        if encrypt and not by_email.oauth_db_key_enc:
             raw_key = os.urandom(32)
             by_email.oauth_db_key_enc = _wrap_oauth_db_key(raw_key, config.jwt_secret)
         by_email.oauth_provider = provider
         by_email.oauth_provider_id = provider_id
         by_email.email_confirmed = True
         session.commit()
+        if not encrypt:
+            return by_email, ""
         db_key = _unwrap_oauth_db_key(by_email.oauth_db_key_enc, config.jwt_secret)
         return by_email, db_key
 
     is_first = session.query(UserRow).count() == 0
-    raw_key = os.urandom(32)
-    enc_key = _wrap_oauth_db_key(raw_key, config.jwt_secret)
+    if encrypt:
+        raw_key = os.urandom(32)
+        enc_key = _wrap_oauth_db_key(raw_key, config.jwt_secret)
+    else:
+        raw_key = None
+        enc_key = None
     user = UserRow(
         id=str(uuid.uuid4()),
         email=email,
@@ -584,6 +598,8 @@ def _find_or_create_oauth_user(
     except IntegrityError:
         session.rollback()
         raise HTTPException(status_code=409, detail="Email already registered")
+    if not encrypt:
+        return user, ""
     return user, base64.b64encode(raw_key).decode()
 
 

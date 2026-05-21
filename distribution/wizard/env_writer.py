@@ -21,6 +21,7 @@ def write_env(
     data_dir: str,
     dist_dir: Path,
     jwt_secret: str | None = None,
+    encrypt: bool = True,
 ) -> None:
     """Write distribution/.env with compose substitution vars + app config.
 
@@ -52,4 +53,6 @@ def write_env(
         f"VERDIKT_APP_BASE_URL=http://localhost:{port}\n"
         f'VERDIKT_CORS_ORIGINS=["http://localhost:{port}"]\n'
     )
+    if not encrypt:
+        content += "VERDIKT_ENCRYPT_USER_DATA=false\n"
     env_path.write_text(content)

@@ -64,6 +64,18 @@ else
 fi
 _ok "Using $COMPOSE_FILE"
 
+# ---------- encryption choice ----------
+echo ""
+echo "  Encrypt user data at rest?"
+echo "  1) Yes — AES-256 per-user encryption (recommended)"
+echo "  2) No  — plain files on disk  (simpler local install)"
+_ask "Choice [1/2, default 1]:"
+read -r enc_choice
+case "${enc_choice:-1}" in
+    2) ENCRYPT_DATA=false; _ok "Unencrypted storage selected";;
+    *) ENCRYPT_DATA=true;  _ok "Encrypted storage selected";;
+esac
+
 # ---------- install files ----------
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 INSTALL_DIR="$HOME/.local/share/verdikt"
@@ -89,6 +101,10 @@ VERDIKT_JWT_SECRET=$JWT_SECRET
 VERDIKT_APP_BASE_URL=http://localhost:$PORT
 VERDIKT_CORS_ORIGINS=["http://localhost:$PORT"]
 ENV
+
+if [[ "$ENCRYPT_DATA" == "false" ]]; then
+    echo "VERDIKT_ENCRYPT_USER_DATA=false" >> "$INSTALL_DIR/.env"
+fi
 _ok "Configuration written"
 
 # ---------- tray setup ----------

@@ -17,7 +17,7 @@ from sqlalchemy.pool import NullPool
 from verdikt.core.config import AppConfig
 from verdikt.core.user_models import AuthenticatedUser
 from verdikt.storage.auth_orm import AuthBase, SiteSettingsRow, UserRow
-from verdikt.storage.files import EncryptedStorageBackend, StorageBackend
+from verdikt.storage.files import EncryptedStorageBackend, PlainStorageBackend, StorageBackend
 from verdikt.storage.orm import Base
 
 log = logging.getLogger(__name__)
@@ -150,50 +150,48 @@ def get_auth_session() -> Generator[Session, None, None]:
 # ── Per-user encrypted DB ───────────────────────────────────────────────────
 
 def _make_user_engine(db_path: str, db_key: str) -> Engine:
-    """Create a SQLCipher-encrypted SQLite engine for a user.
+    """Create a SQLite engine for a user.
 
-    Uses creator= so SQLAlchemy's sqlite dialect handles the connection without
-    attempting its own PRAGMA key call. Falls back to plain SQLite when sqlcipher3
-    is not installed (dev/no-encryption mode).
+    When db_key is non-empty, attempts SQLCipher encryption; falls back to plain
+    SQLite if sqlcipher3 is not installed. When db_key is empty (VERDIKT_ENCRYPT_USER_DATA=false),
+    always uses plain SQLite without any encryption layer.
     """
-    try:
-        from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore
+    if db_key:
+        try:
+            from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore
 
-        def _creator():
-            # check_same_thread must be passed directly — connect_args is ignored
-            # when creator= is used, and sqlcipher3 enforces thread affinity at C level.
-            conn = sqlcipher.connect(db_path, check_same_thread=False)
-            conn.execute(f"PRAGMA key=\"{db_key}\"")
-            # WAL mode: readers and writers don't block each other, eliminating the
-            # lock contention caused by AI preview holding a read transaction during
-            # the LLM call while the user submits a rating concurrently.
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA busy_timeout=5000")
-            return conn
+            def _creator():
+                # check_same_thread must be passed directly — connect_args is ignored
+                # when creator= is used, and sqlcipher3 enforces thread affinity at C level.
+                conn = sqlcipher.connect(db_path, check_same_thread=False)
+                conn.execute(f"PRAGMA key=\"{db_key}\"")
+                # WAL mode: readers and writers don't block each other, eliminating the
+                # lock contention caused by AI preview holding a read transaction during
+                # the LLM call while the user submits a rating concurrently.
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA busy_timeout=5000")
+                return conn
 
-        # Use plain sqlite:// dialect so SQLAlchemy doesn't inject its own PRAGMA key.
-        # The creator= function overrides the connection path entirely.
-        # NullPool: each Session gets a fresh connection; avoids StaticPool's single-connection
-        # sharing which causes "Cannot operate on a closed database" under concurrent requests.
-        engine = create_engine(
-            "sqlite:///:memory:",
-            creator=_creator,
-            poolclass=NullPool,
-        )
-    except ImportError:
-        log.warning("sqlcipher3 not installed — using plain SQLite (no encryption)")
-        from sqlalchemy import event as _sa_event
+            # Use plain sqlite:// dialect so SQLAlchemy doesn't inject its own PRAGMA key.
+            # The creator= function overrides the connection path entirely.
+            # NullPool: each Session gets a fresh connection; avoids StaticPool's single-connection
+            # sharing which causes "Cannot operate on a closed database" under concurrent requests.
+            return create_engine("sqlite:///:memory:", creator=_creator, poolclass=NullPool)
+        except ImportError:
+            log.warning("sqlcipher3 not installed — using plain SQLite (no encryption)")
 
-        engine = create_engine(
-            f"sqlite:///{db_path}",
-            connect_args={"check_same_thread": False},
-            poolclass=NullPool,
-        )
+    # Plain SQLite: either VERDIKT_ENCRYPT_USER_DATA=false or sqlcipher3 not installed
+    from sqlalchemy import event as _sa_event
+    engine = create_engine(
+        f"sqlite:///{db_path}",
+        connect_args={"check_same_thread": False},
+        poolclass=NullPool,
+    )
 
-        @_sa_event.listens_for(engine, "connect")
-        def _set_wal(dbapi_conn, _conn_record):
-            dbapi_conn.execute("PRAGMA journal_mode=WAL")
-            dbapi_conn.execute("PRAGMA busy_timeout=5000")
+    @_sa_event.listens_for(engine, "connect")
+    def _set_wal(dbapi_conn, _conn_record):
+        dbapi_conn.execute("PRAGMA journal_mode=WAL")
+        dbapi_conn.execute("PRAGMA busy_timeout=5000")
 
     return engine
 
@@ -381,7 +379,7 @@ def get_current_user(request: Request) -> AuthenticatedUser:
     try:
         payload = jwt.decode(token, config.jwt_secret, algorithms=["HS256"])
         user_id: str = payload["sub"]
-        db_key: str = payload["key"]
+        db_key: str = payload.get("key", "")
         is_admin: bool = payload.get("admin", False)
         email: str = payload.get("email", "")
     except (JWTError, KeyError):
@@ -436,14 +434,21 @@ def get_storage(
     session: Session = Depends(get_session),
 ) -> Generator[StorageBackend, None, None]:
     config = get_config()
-    key = _derive_file_key(user.db_key)
     storage_limit = _get_user_storage_limit(user.id)
-    backend = EncryptedStorageBackend(config.user_files_path(user.id), key, session, storage_limit_bytes=storage_limit)
-    if user.id not in _files_migrated:
-        _files_migrated.add(user.id)
-        n = backend.migrate_plaintext_files()
-        if n:
-            log.info("migrated %d plaintext file(s) to encrypted storage for user %s", n, user.id)
+    if not config.encrypt_user_data:
+        backend: StorageBackend = PlainStorageBackend(
+            config.user_files_path(user.id), storage_limit_bytes=storage_limit
+        )
+    else:
+        key = _derive_file_key(user.db_key)
+        backend = EncryptedStorageBackend(
+            config.user_files_path(user.id), key, session, storage_limit_bytes=storage_limit
+        )
+        if user.id not in _files_migrated:
+            _files_migrated.add(user.id)
+            n = backend.migrate_plaintext_files()
+            if n:
+                log.info("migrated %d plaintext file(s) to encrypted storage for user %s", n, user.id)
     try:
         yield backend
     finally:

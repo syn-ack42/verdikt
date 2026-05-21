@@ -453,6 +453,42 @@ class EncryptedStorageBackend(StorageBackend):
         return migrated
 
 
+class PlainStorageBackend(LocalStorageBackend):
+    """LocalStorageBackend with optional storage-limit enforcement.
+
+    Used when VERDIKT_ENCRYPT_USER_DATA=false.  Files are stored at their
+    virtual path under the root — no UUID renaming, no encryption.
+    """
+
+    def __init__(self, root: Path, storage_limit_bytes: int | None = None) -> None:
+        super().__init__(root)
+        self._storage_limit_bytes = storage_limit_bytes
+
+    def _get_used_bytes(self) -> int:
+        total = 0
+        for f in self._root.rglob("*"):
+            if f.is_file():
+                try:
+                    total += f.stat().st_size
+                except OSError:
+                    pass
+        return total
+
+    def write(self, path: str, data: bytes) -> None:
+        if self._storage_limit_bytes is not None:
+            resolved = self._safe_resolve(path)
+            existing_size = resolved.stat().st_size if resolved.is_file() else 0
+            net_increase = len(data) - existing_size
+            if net_increase > 0 and self._get_used_bytes() + net_increase > self._storage_limit_bytes:
+                from fastapi import HTTPException
+                limit_mb = self._storage_limit_bytes / (1024 * 1024)
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Storage limit of {limit_mb:.0f} MB exceeded",
+                )
+        super().write(path, data)
+
+
 def _looks_like_uuid(name: str) -> bool:
     return (
         len(name) == 36

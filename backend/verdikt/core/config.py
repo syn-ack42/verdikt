@@ -40,6 +40,11 @@ class AppConfig(BaseSettings):
     default_chunk_max_size: int = Field(default=800)
     chunk_size_min_lower: int = Field(default=0)    # minimum allowed value for chunk_min_size
     chunk_size_max_upper: int = Field(default=1000) # maximum allowed value for chunk_max_size
+    # Per-user data encryption (env: VERDIKT_ENCRYPT_USER_DATA)
+    # When True (default): per-user SQLCipher DB + AES-256-GCM file encryption.
+    # When False: plain SQLite + plain filesystem storage (simpler local installs).
+    # This is read once at startup; switching modes requires re-ingesting all data.
+    encrypt_user_data: bool = Field(default=True)
     # Background AI preview in rating screen (env: VERDIKT_AI_PREVIEW_TEXT, VERDIKT_AI_PREVIEW_IMAGE)
     ai_preview_text: bool = Field(default=True)
     ai_preview_image: bool = Field(default=False)

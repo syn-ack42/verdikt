@@ -19,7 +19,7 @@ COMPOSE_MAP = {
     "none":   "compose.no-ollama.yml",
 }
 
-STEPS = ["Welcome", "Prerequisites", "Model Backend", "Port", "Data Folder", "Install"]
+STEPS = ["Welcome", "Prerequisites", "Model Backend", "Port", "Data Folder", "Privacy", "Install"]
 
 _PRIMARY = "#6b7de0"
 _BG      = "white"
@@ -43,6 +43,7 @@ class WizardApp:
         self.pull_llm: bool = True
         self.port: int = 8765
         self.data_dir: str = str(Path.home() / "VerdiktData")
+        self.encrypt: bool = True
 
         # Detection results
         self.docker_ok: bool = False
@@ -120,7 +121,8 @@ class WizardApp:
             self._s2_backend,
             self._s3_port,
             self._s4_datadir,
-            self._s5_install,
+            self._s5_privacy,
+            self._s6_install,
         ][self._step]()
 
     def _back(self) -> None:
@@ -180,7 +182,7 @@ class WizardApp:
             self.content,
             "This wizard will configure and start Verdikt on your machine.\n\n"
             "Verdikt is a local-first preference learning platform — all your data "
-            "stays on your device and is encrypted at rest.\n\n"
+            "stays on your device.\n\n"
             "You will need Docker Desktop installed and running.\n"
             "Ollama is optional but recommended for local AI features.",
             font=("Helvetica", 12),
@@ -280,7 +282,7 @@ class WizardApp:
         self._h(self.content, "Data Folder").pack(anchor="w", pady=(0, 8))
         self._p(
             self.content,
-            "Verdikt will store all encrypted user data here.\n"
+            "Verdikt will store all user data here.\n"
             "Choose a new or empty folder — Verdikt manages everything inside it.",
             fg=_MUTED,
         ).pack(anchor="w", pady=(0, 14))
@@ -306,13 +308,47 @@ class WizardApp:
         )
         self._datadir_error.pack(anchor="w", pady=(6, 0))
 
-    def _s5_install(self) -> None:
+    def _s5_privacy(self) -> None:
+        self._h(self.content, "Data Privacy").pack(anchor="w", pady=(0, 8))
+        self._p(self.content, "Choose how Verdikt stores user data on disk.",
+                fg=_MUTED).pack(anchor="w", pady=(0, 12))
+
+        var = tk.BooleanVar(value=self.encrypt)
+
+        options = [
+            (True,
+             "Encrypt user data  (recommended)",
+             "Per-user AES-256 encryption — data is unreadable without a password"),
+            (False,
+             "Unencrypted",
+             "Plain files on disk — simpler setup, no password-based key derivation"),
+        ]
+
+        for val, label, sub in options:
+            row = tk.Frame(self.content, bg=_BG)
+            row.pack(fill="x", pady=3)
+            rb = tk.Radiobutton(
+                row, variable=var, value=val, bg=_BG, activebackground=_BG, cursor="hand2",
+                command=lambda v=var: setattr(self, "encrypt", v.get()),
+            )
+            rb.pack(side="left")
+            txt = tk.Frame(row, bg=_BG)
+            txt.pack(side="left", fill="x")
+            tk.Label(txt, text=label, bg=_BG, fg=_TEXT, font=("Helvetica", 11, "bold"),
+                     anchor="w").pack(anchor="w")
+            tk.Label(txt, text=sub, bg=_BG, fg=_MUTED, font=("Helvetica", 10),
+                     anchor="w").pack(anchor="w")
+
+        self.encrypt = var.get()
+
+    def _s6_install(self) -> None:
         self._h(self.content, "Ready to Install").pack(anchor="w", pady=(0, 12))
 
         rows = [
             ("Model backend:", COMPOSE_MAP[self.compose_choice]),
             ("Port:", str(self.port)),
             ("Data folder:", self.data_dir),
+            ("Encryption:", "Enabled" if self.encrypt else "Disabled"),
         ]
         if self.compose_choice == "native" and self.pull_llm:
             rows.append(("Model pull:", "llama3.1:8b  (~5 GB, after start)"))
@@ -348,6 +384,7 @@ class WizardApp:
                     port=self.port,
                     data_dir=self.data_dir,
                     dist_dir=DIST_DIR,
+                    encrypt=self.encrypt,
                 )
 
                 self._status("Pulling Verdikt image…")
