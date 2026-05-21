@@ -3,7 +3,8 @@ import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
 import DimensionEditor from '../components/DimensionEditor'
-import type { ModelCatalogEntry, RatingDimension } from '../api/types'
+import ModelPickerTable from '../components/ModelPickerTable'
+import type { RatingDimension } from '../api/types'
 
 type Domain = 'text' | 'image'
 
@@ -27,13 +28,6 @@ const DEFAULT_DIMS: Record<Domain, RatingDimension[]> = {
     { name: 'Subject', description: 'Clarity and interest of the subject matter', weight: 1.0 },
     { name: 'Originality', description: 'Freshness and distinctiveness of the image', weight: 1.0 },
   ],
-}
-
-function modelOption(m: ModelCatalogEntry): string {
-  const parts: string[] = []
-  if (m.parameter_size) parts.push(m.parameter_size)
-  if (m.context_length) parts.push(`${(m.context_length / 1000).toFixed(0)}k ctx`)
-  return parts.length ? `${m.display_name} (${parts.join(', ')})` : m.display_name
 }
 
 const inputStyle: React.CSSProperties = {
@@ -62,21 +56,30 @@ const fieldStyle: React.CSSProperties = {
 export default function ProjectCreate() {
   const navigate = useNavigate()
   const qc = useQueryClient()
+
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [domain, setDomain] = useState<Domain>('text')
   const [threshold, setThreshold] = useState<number | null>(null)
+  const [passes, setPasses] = useState(1)
   const [chunkMin, setChunkMin] = useState<number | null>(null)
   const [chunkMax, setChunkMax] = useState<number | null>(null)
   const [dims, setDims] = useState<RatingDimension[]>(DEFAULT_DIMS.text)
   const [llmModel, setLlmModel] = useState<string>('')
+  const [llmKeySource, setLlmKeySource] = useState<string | null>(null)
   const [embModel, setEmbModel] = useState<string>('')
+  const [embKeySource, setEmbKeySource] = useState<string | null>(null)
+  const [judgeTemp, setJudgeTemp] = useState<string>('')
+
+  const isImage = domain === 'image'
 
   function handleDomainChange(d: Domain) {
     setDomain(d)
     setDims(DEFAULT_DIMS[d])
     setEmbModel('')
+    setEmbKeySource(null)
     setLlmModel('')
+    setLlmKeySource(null)
   }
 
   const { data: projectDefaults } = useQuery({
@@ -100,18 +103,34 @@ export default function ProjectCreate() {
     queryKey: ['models', 'defaults'],
     queryFn: () => api.models.defaults(),
   })
+  const { data: veniceKeyStatus } = useQuery({
+    queryKey: ['venice-key-status'],
+    queryFn: () => api.auth.veniceKeyStatus(),
+  })
+  const { data: openRouterKeyStatus } = useQuery({
+    queryKey: ['openrouter-key-status'],
+    queryFn: () => api.auth.openRouterKeyStatus(),
+  })
+  const hasPersonalKey = (veniceKeyStatus?.configured || openRouterKeyStatus?.configured) ?? false
+
   const { data: llmModels } = useQuery({
-    queryKey: ['models', 'llm', domain],
-    queryFn: () => api.models.list('llm', domain),
+    queryKey: ['models', 'llm', domain, hasPersonalKey],
+    queryFn: () => api.models.list('llm', domain, hasPersonalKey),
   })
   const { data: embModels } = useQuery({
-    queryKey: ['models', 'embedding', domain],
-    queryFn: () => api.models.list('embedding', domain),
+    queryKey: ['models', 'embedding', domain, hasPersonalKey],
+    queryFn: () => api.models.list('embedding', domain, hasPersonalKey),
+    enabled: !isImage,
   })
 
   const defaultLlm = modelDefaults?.llm_by_domain?.[domain] ?? null
   const rangeMin = projectDefaults?.chunk_size_min_lower ?? 0
   const rangeMax = projectDefaults?.chunk_size_max_upper ?? 1000
+
+  const selectedLlmModel = (llmModels ?? []).find(m => m.id === (llmModel || defaultLlm))
+  const selectedEmbModel = (embModels ?? []).find(m => m.id === embModel)
+  const selectedLlmIsPersonal = llmKeySource === 'personal'
+  const selectedEmbIsPersonal = embKeySource === 'personal'
 
   const create = useMutation({
     mutationFn: () => api.projects.create({
@@ -120,12 +139,14 @@ export default function ProjectCreate() {
       domain,
       rating_dimensions: dims,
       crystallisation_threshold: threshold ?? projectDefaults?.default_crystallisation_threshold,
-      ...(domain !== 'image' ? {
+      crystallisation_passes: passes,
+      ...(!isImage ? {
         chunk_min_size: chunkMin ?? projectDefaults?.default_chunk_min_size,
         chunk_max_size: chunkMax ?? projectDefaults?.default_chunk_max_size,
       } : {}),
       llm_model: llmModel || defaultLlm || undefined,
       embedding_model: embModel || undefined,
+      ...(judgeTemp !== '' ? { judge_temperature: parseFloat(judgeTemp) } : {}),
     }),
     onSuccess: (p) => {
       qc.invalidateQueries({ queryKey: ['projects'] })
@@ -219,13 +240,74 @@ export default function ProjectCreate() {
           <DimensionEditor dimensions={dims} onChange={setDims} />
         </div>
 
-        {/* Advanced settings */}
-        <div style={{ paddingTop: 20, borderTop: '1px solid var(--border)', marginBottom: 28 }}>
-          <p style={{ margin: '0 0 20px', fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.07em', color: 'var(--text-muted)' }}>
-            Advanced
-          </p>
+        {/* Models */}
+        <div style={{ marginBottom: 20 }}>
+          <label style={labelStyle}>Language model</label>
+          {llmModels && llmModels.length > 0 ? (
+            <>
+              <ModelPickerTable
+                models={llmModels}
+                selectedId={llmModel || defaultLlm}
+                isPersonalSelected={selectedLlmIsPersonal}
+                onSelect={(id, isPersonal) => {
+                  setLlmModel(id ?? '')
+                  setLlmKeySource(isPersonal ? 'personal' : null)
+                }}
+                listMaxHeight={280}
+              />
+              {selectedLlmModel?.source === 'venice' && (
+                <p style={{ margin: '6px 0 0', fontSize: 12, color: '#7c3aed', lineHeight: 1.4 }}>
+                  {selectedLlmIsPersonal
+                    ? 'Venice.ai — costs charged to your personal account.'
+                    : 'Venice.ai — costs charged via site key.'}
+                </p>
+              )}
+              {selectedLlmModel?.source === 'openrouter' && (
+                <p style={{ margin: '6px 0 0', fontSize: 12, color: '#0ea5e9', lineHeight: 1.4 }}>
+                  {selectedLlmIsPersonal
+                    ? 'OpenRouter — costs charged to your personal account.'
+                    : 'OpenRouter — costs charged via site key.'}
+                </p>
+              )}
+            </>
+          ) : (
+            <p style={{ margin: 0, fontSize: 13, color: 'var(--text-muted)' }}>
+              No LLM models enabled for this domain — go to Admin › Models to enable one.
+            </p>
+          )}
+        </div>
 
-          <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap', marginBottom: 20 }}>
+        {!isImage && (
+          <div style={{ marginBottom: 20 }}>
+            <label style={labelStyle}>Embedding model</label>
+            <ModelPickerTable
+              models={embModels ?? []}
+              selectedId={embModel || null}
+              isPersonalSelected={selectedEmbIsPersonal}
+              onSelect={(id, isPersonal) => {
+                setEmbModel(id ?? '')
+                setEmbKeySource(isPersonal ? 'personal' : null)
+              }}
+              noneLabel="Bundled default (sentence-transformers)"
+              listMaxHeight={240}
+            />
+            {selectedEmbModel?.source === 'venice' && (
+              <p style={{ margin: '6px 0 0', fontSize: 12, color: '#7c3aed', lineHeight: 1.4 }}>
+                {selectedEmbIsPersonal
+                  ? 'Venice.ai — costs charged to your personal account.'
+                  : 'Venice.ai — costs charged via site key.'}
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* Advanced */}
+        <details style={{ paddingTop: 20, borderTop: '1px solid var(--border)', marginBottom: 28 }}>
+          <summary style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.07em', color: 'var(--text-muted)', cursor: 'pointer', userSelect: 'none', marginBottom: 0 }}>
+            Advanced
+          </summary>
+          <div style={{ marginTop: 20, display: 'flex', flexDirection: 'column', gap: 18 }}>
+
             <div>
               <label style={labelStyle}>Crystallisation threshold</label>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -239,7 +321,25 @@ export default function ProjectCreate() {
                 <span style={{ fontSize: 12, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>ratings to build first profile</span>
               </div>
             </div>
-            {domain !== 'image' && (
+
+            <div>
+              <label style={labelStyle}>Crystallisation passes</label>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  value={passes}
+                  onChange={e => setPasses(Math.max(1, Number(e.target.value)))}
+                  style={{ ...inputStyle, width: 80 }}
+                />
+              </div>
+              <p style={{ margin: '5px 0 0', fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.5 }}>
+                How many independent sample groups to analyse per dimension. 1 = standard. Higher values cover more ratings at the cost of extra LLM calls; auto-reduces when ratings are too few.
+              </p>
+            </div>
+
+            {!isImage && (
               <div>
                 <label style={labelStyle}>Chunk size</label>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -264,44 +364,37 @@ export default function ProjectCreate() {
                 </div>
               </div>
             )}
-          </div>
 
-          <div style={fieldStyle}>
-            <label style={labelStyle}>Language model</label>
-            {llmModels && llmModels.length > 0 ? (
-              <select
-                value={llmModel || (defaultLlm ?? '')}
-                onChange={e => setLlmModel(e.target.value)}
-                style={inputStyle}
-              >
-                {llmModels.map(m => (
-                  <option key={m.id} value={m.id} title={m.description}>
-                    {modelOption(m)}{m.is_default ? ' ★' : ''}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <p style={{ margin: 0, fontSize: 13, color: 'var(--text-muted)' }}>
-                No LLM models enabled for this domain — go to Admin › Models to enable one.
+            <div>
+              <label style={labelStyle}>AI scoring temperature</label>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <input
+                  type="number"
+                  min={0}
+                  max={2}
+                  step={0.05}
+                  value={judgeTemp}
+                  placeholder="default (0.8)"
+                  onChange={e => setJudgeTemp(e.target.value)}
+                  style={{ ...inputStyle, width: 120 }}
+                />
+                {judgeTemp !== '' && (
+                  <button
+                    type="button"
+                    onClick={() => setJudgeTemp('')}
+                    style={{ fontSize: 12, color: 'var(--text-muted)', background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}
+                  >
+                    reset to default
+                  </button>
+                )}
+              </div>
+              <p style={{ margin: '5px 0 0', fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.5 }}>
+                Controls how decisive the AI scorer is (0 = deterministic, 1 = creative). Leave blank to use the server default (0.8).
               </p>
-            )}
-          </div>
-
-          {embModels && embModels.length > 0 && (
-            <div style={fieldStyle}>
-              <label style={labelStyle}>
-                Embedding model{' '}
-                <span style={{ fontWeight: 400, fontSize: 12 }}>(cannot be changed after first embedding)</span>
-              </label>
-              <select value={embModel} onChange={e => setEmbModel(e.target.value)} style={inputStyle}>
-                <option value="">Bundled default</option>
-                {embModels.map(m => (
-                  <option key={m.id} value={m.id} title={m.description}>{modelOption(m)}</option>
-                ))}
-              </select>
             </div>
-          )}
-        </div>
+
+          </div>
+        </details>
 
         {create.error && (
           <p style={{ margin: '0 0 16px', fontSize: 13, color: '#c00' }}>{String(create.error)}</p>
