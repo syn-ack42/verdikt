@@ -20,6 +20,7 @@ def project_defaults() -> dict:
     cfg = get_config()
     return {
         "default_crystallisation_threshold": cfg.default_crystallisation_threshold,
+        "default_crystallisation_passes": cfg.default_crystallisation_passes,
         "default_chunk_min_size": cfg.default_chunk_min_size,
         "default_chunk_max_size": cfg.default_chunk_max_size,
         "chunk_size_min_lower": cfg.chunk_size_min_lower,

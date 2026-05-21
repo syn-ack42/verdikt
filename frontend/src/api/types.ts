@@ -367,6 +367,7 @@ export interface CrystalliseStatus {
 
 export interface ProjectDefaults {
   default_crystallisation_threshold: number
+  default_crystallisation_passes: number
   default_chunk_min_size: number
   default_chunk_max_size: number
   chunk_size_min_lower: number

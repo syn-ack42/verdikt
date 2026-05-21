@@ -61,7 +61,7 @@ export default function ProjectCreate() {
   const [description, setDescription] = useState('')
   const [domain, setDomain] = useState<Domain>('text')
   const [threshold, setThreshold] = useState<number | null>(null)
-  const [passes, setPasses] = useState(1)
+  const [passes, setPasses] = useState<number | null>(null)
   const [chunkMin, setChunkMin] = useState<number | null>(null)
   const [chunkMax, setChunkMax] = useState<number | null>(null)
   const [dims, setDims] = useState<RatingDimension[]>(DEFAULT_DIMS.text)
@@ -90,6 +90,7 @@ export default function ProjectCreate() {
   useEffect(() => {
     if (projectDefaults && threshold === null) {
       setThreshold(projectDefaults.default_crystallisation_threshold)
+      setPasses(projectDefaults.default_crystallisation_passes ?? 3)
       setChunkMin(projectDefaults.default_chunk_min_size)
       setChunkMax(projectDefaults.default_chunk_max_size)
     }
@@ -139,7 +140,7 @@ export default function ProjectCreate() {
       domain,
       rating_dimensions: dims,
       crystallisation_threshold: threshold ?? projectDefaults?.default_crystallisation_threshold,
-      crystallisation_passes: passes,
+      crystallisation_passes: passes ?? 3,
       ...(!isImage ? {
         chunk_min_size: chunkMin ?? projectDefaults?.default_chunk_min_size,
         chunk_max_size: chunkMax ?? projectDefaults?.default_chunk_max_size,
@@ -329,7 +330,7 @@ export default function ProjectCreate() {
                   type="number"
                   min={1}
                   max={10}
-                  value={passes}
+                  value={passes ?? ''}
                   onChange={e => setPasses(Math.max(1, Number(e.target.value)))}
                   style={{ ...inputStyle, width: 80 }}
                 />

@@ -35,6 +35,7 @@ class AppConfig(BaseSettings):
     smtp_use_tls: bool = Field(default=True)
     # Project creation defaults and chunk-size range constraints
     default_crystallisation_threshold: int = Field(default=10)
+    default_crystallisation_passes: int = Field(default=3)
     default_chunk_min_size: int = Field(default=600)
     default_chunk_max_size: int = Field(default=800)
     chunk_size_min_lower: int = Field(default=0)    # minimum allowed value for chunk_min_size

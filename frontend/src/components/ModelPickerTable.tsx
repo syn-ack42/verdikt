@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type { ModelCatalogEntry } from '../api/types'
 
 interface Props {
@@ -67,6 +67,7 @@ function sortSelectedFirst(
 export default function ModelPickerTable({
   models, selectedId, isPersonalSelected, onSelect, noneLabel, listMaxHeight = 260,
 }: Props) {
+  const scrollRef = useRef<HTMLDivElement>(null)
   const [search, setSearch] = useState('')
   const [sortBy, setSortBy] = useState<SortKey>('display_name')
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc')
@@ -147,7 +148,7 @@ export default function ModelPickerTable({
     return (
       <div
         key={isPersonal ? `p:${m.id}` : m.id}
-        onClick={() => onSelect(m.id, isPersonal)}
+        onClick={() => { onSelect(m.id, isPersonal); scrollRef.current && (scrollRef.current.scrollTop = 0) }}
         style={{ ...rowOuter(selected), borderBottom: last ? 'none' : '1px solid var(--border)' }}
         onMouseEnter={e => hover(e, true, selected)}
         onMouseLeave={e => hover(e, false, selected)}
@@ -272,7 +273,7 @@ export default function ModelPickerTable({
         </div>
 
         {/* Scrollable rows */}
-        <div style={{ maxHeight: listMaxHeight, overflowY: 'auto' }}>
+        <div ref={scrollRef} style={{ maxHeight: listMaxHeight, overflowY: 'auto' }}>
           {!hasRows && !noneLabel && (
             <p style={{ margin: '10px 12px', fontSize: 13, color: 'var(--text-muted)' }}>
               {search ? `No models match "${search}".` : 'No models available for this domain.'}
@@ -296,7 +297,7 @@ export default function ModelPickerTable({
                     const last = siteModels.length === 0
                     return (
                       <div
-                        onClick={() => onSelect(null, false)}
+                        onClick={() => { onSelect(null, false); scrollRef.current && (scrollRef.current.scrollTop = 0) }}
                         style={{ ...rowOuter(selected), borderBottom: last ? 'none' : '1px solid var(--border)' }}
                         onMouseEnter={e => hover(e, true, selected)}
                         onMouseLeave={e => hover(e, false, selected)}
