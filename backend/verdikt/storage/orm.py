@@ -21,6 +21,7 @@ class ProjectRow(Base):
     chunk_min_size: Mapped[int] = mapped_column(Integer, nullable=False)
     chunk_max_size: Mapped[int] = mapped_column(Integer, nullable=False)
     crystallisation_threshold: Mapped[int] = mapped_column(Integer, nullable=False)
+    crystallisation_passes: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     min_profile_confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.9)
     llm_model: Mapped[str | None] = mapped_column(String, nullable=True)
     embedding_model: Mapped[str | None] = mapped_column(String, nullable=True)

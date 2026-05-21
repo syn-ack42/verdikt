@@ -9,17 +9,18 @@ import httpx
 import pytest
 
 from verdikt.core.models import Chunk, Domain, Project, Rating, RatingDimension
-from verdikt.inference.crystalliser import ProfileCrystalliser, _truncate
+from verdikt.inference.crystalliser import ProfileCrystalliser
 from verdikt.inference.resolver import LLMTarget
 
 
 # ── helpers ───────────────────────────────────────────────────────────────────
 
-def _make_project(dims: list[tuple[str, str]], threshold: int = 2) -> Project:
+def _make_project(dims: list[tuple[str, str]], threshold: int = 2, passes: int = 1) -> Project:
     return Project(
         name="Test",
         domain=Domain.TEXT,
         crystallisation_threshold=threshold,
+        crystallisation_passes=passes,
         rating_dimensions=[
             RatingDimension(name=n, description=d, weight=1.0) for n, d in dims
         ],
@@ -88,23 +89,6 @@ def _make_crystalliser_with_auth() -> ProfileCrystalliser:
 def _make_openrouter_crystalliser() -> ProfileCrystalliser:
     target = LLMTarget(provider="openrouter", base_url="https://openrouter.ai/api/v1", model="anthropic/claude-3.5-sonnet", api_key="sk-or-test")
     return ProfileCrystalliser(target)
-
-
-# ── _truncate ─────────────────────────────────────────────────────────────────
-
-def test_truncate_short_text():
-    assert _truncate("hello world", 10) == "hello world"
-
-
-def test_truncate_long_text():
-    words = ["word"] * 20
-    result = _truncate(" ".join(words), 5)
-    assert result == "word word word word word …"
-
-
-def test_truncate_exact_limit():
-    text = " ".join(["x"] * 10)
-    assert _truncate(text, 10) == text
 
 
 # ── crystallise ───────────────────────────────────────────────────────────────
@@ -238,26 +222,6 @@ def test_crystallise_prompt_includes_high_and_low_examples():
     assert "Lowest-rated" in dim_prompt
 
 
-def test_crystallise_long_content_truncated_in_prompt():
-    project = _make_project([("Quality", "Quality")])
-    long_content = "word " * 1000
-    chunks = {"c1": _make_chunk("c1", long_content)}
-    ratings = [_make_rating(project.id, "c1", "m1", {"Quality": 3.0})]
-
-    c = _make_crystalliser()
-    captured = []
-    def capture(url, **kwargs):
-        captured.append(kwargs["json"]["prompt"])
-        return _ollama_response("Summary.")
-
-    with patch("verdikt.inference.crystalliser.httpx.post", side_effect=capture):
-        c.crystallise(project, ratings, chunks)
-
-    assert "…" in captured[0]
-    # Full 1000-word content should not appear verbatim
-    assert "word " * 401 not in captured[0]
-
-
 def test_crystallise_profile_metadata():
     project = _make_project([("Style", "Style")])
     chunks = {"c1": _make_chunk("c1", "Text " * 20)}
@@ -312,6 +276,125 @@ def test_crystallise_missing_chunk_skipped_gracefully():
     assert "No ratings" in profile.dimensions[0].summary
 
 
+# ── XML example format ────────────────────────────────────────────────────────
+
+def test_crystallise_prompt_uses_xml_example_tags():
+    """Dimension prompt must use <example score="N.N"> XML format."""
+    project = _make_project([("Quality", "Overall quality")])
+    chunks = {f"c{i}": _make_chunk(f"c{i}", f"Content {i} " * 15) for i in range(6)}
+    ratings = [
+        _make_rating(project.id, f"c{i}", "m1", {"Quality": float(i + 1)})
+        for i in range(6)
+    ]
+
+    c = _make_crystalliser()
+    captured = []
+    def capture(url, **kwargs):
+        captured.append(kwargs["json"]["prompt"])
+        return _ollama_response("Summary.")
+
+    with patch("verdikt.inference.crystalliser.httpx.post", side_effect=capture):
+        c.crystallise(project, ratings, chunks)
+
+    dim_prompt = captured[0]
+    assert '<example score="' in dim_prompt
+    assert '</example>' in dim_prompt
+
+
+# ── _split_passes ─────────────────────────────────────────────────────────────
+
+def test_split_passes_single_pass_returns_all():
+    scored = [(float(i), f"text {i}", None) for i in range(10)]
+    result = ProfileCrystalliser._split_passes(scored, 1)
+    assert len(result) == 1
+    assert len(result[0]) == 10
+
+
+def test_split_passes_three_groups_cover_all_items():
+    scored = [(float(i), f"text {i}", None) for i in range(15)]
+    result = ProfileCrystalliser._split_passes(scored, 3)
+    assert len(result) == 3
+    assert all(len(g) == 5 for g in result)
+    all_scores = {s for group in result for s, _, _ in group}
+    assert all_scores == {float(i) for i in range(15)}
+
+
+def test_split_passes_deterministic():
+    scored = [(float(i), f"text {i}", None) for i in range(20)]
+    result1 = ProfileCrystalliser._split_passes(scored, 2)
+    result2 = ProfileCrystalliser._split_passes(scored, 2)
+    assert result1 == result2
+
+
+# ── multi-pass crystallisation ────────────────────────────────────────────────
+
+def test_crystallise_multipass_makes_synthesis_call():
+    """With 20 ratings and passes=2, expect 2 dim + 1 synthesis + 1 overall = 4 calls."""
+    project = _make_project([("Quality", "Quality")], passes=2)
+    chunks = {f"c{i}": _make_chunk(f"c{i}", f"Content {i} " * 15) for i in range(20)}
+    ratings = [
+        _make_rating(project.id, f"c{i}", "m1", {"Quality": float((i % 5) + 1)})
+        for i in range(20)
+    ]
+
+    c = _make_crystalliser()
+    with patch("verdikt.inference.crystalliser.httpx.post") as mock_post:
+        mock_post.return_value = _ollama_response("Summary.")
+        profile, _, _ = c.crystallise(project, ratings, chunks)
+
+    # 2 pass calls + 1 synthesis + 1 overall = 4
+    assert mock_post.call_count == 4
+    assert profile.dimensions[0].summary == "Summary."
+
+
+def test_crystallise_multipass_auto_reduces_when_too_few_ratings():
+    """With only 8 ratings and passes=3, actual_passes collapses to 1 (8 < 2*5*3)."""
+    project = _make_project([("Quality", "Quality")], passes=3)
+    chunks = {f"c{i}": _make_chunk(f"c{i}", f"Content {i} " * 10) for i in range(8)}
+    ratings = [
+        _make_rating(project.id, f"c{i}", "m1", {"Quality": float((i % 5) + 1)})
+        for i in range(8)
+    ]
+
+    c = _make_crystalliser()
+    with patch("verdikt.inference.crystalliser.httpx.post") as mock_post:
+        mock_post.return_value = _ollama_response("Summary.")
+        c.crystallise(project, ratings, chunks)
+
+    # 1 dim call (reduced to 1 pass, no synthesis) + 1 overall = 2
+    assert mock_post.call_count == 2
+
+
+def test_crystallise_synthesis_prompt_contains_analysis_block():
+    """The synthesis call must receive both per-pass summaries in its prompt."""
+    project = _make_project([("Style", "Writing style")], passes=2)
+    chunks = {f"c{i}": _make_chunk(f"c{i}", f"Passage {i} " * 15) for i in range(20)}
+    ratings = [
+        _make_rating(project.id, f"c{i}", "m1", {"Style": float((i % 5) + 1)})
+        for i in range(20)
+    ]
+
+    c = _make_crystalliser()
+    call_idx = 0
+    captured_prompts: list[str] = []
+
+    def capture(url, **kwargs):
+        nonlocal call_idx
+        call_idx += 1
+        captured_prompts.append(kwargs["json"]["prompt"])
+        return _ollama_response(f"Pass summary {call_idx}.")
+
+    with patch("verdikt.inference.crystalliser.httpx.post", side_effect=capture):
+        c.crystallise(project, ratings, chunks)
+
+    # calls: pass 1, pass 2, synthesis, overall — synthesis is index 2
+    synthesis_prompt = captured_prompts[2]
+    assert "Analysis 1:" in synthesis_prompt
+    assert "Analysis 2:" in synthesis_prompt
+    assert "Pass summary 1." in synthesis_prompt
+    assert "Pass summary 2." in synthesis_prompt
+
+
 # ── image domain ──────────────────────────────────────────────────────────────
 
 def _make_image_chunk(chunk_id: str, position: int = 0) -> Chunk:
@@ -353,8 +436,8 @@ def test_crystallise_image_chunks_included():
     assert dim.summary == "Prefers balanced compositions."
 
 
-def test_crystallise_image_chunk_label_uses_position():
-    """The LLM prompt for image chunks must contain a positional label, not raw bytes."""
+def test_crystallise_image_chunk_label_uses_sequential_counter():
+    """The LLM prompt for image chunks must use [Image N] labels, not raw bytes."""
     project = Project(
         name="Images",
         domain=Domain.IMAGE,
@@ -373,7 +456,7 @@ def test_crystallise_image_chunk_label_uses_position():
     with patch("verdikt.inference.crystalliser.httpx.post", side_effect=_capture):
         c.crystallise(project, ratings, chunks)
 
-    assert any("[image #3]" in p for p in captured_prompts), "Expected positional label in prompt"
+    assert any("[Image 1]" in p for p in captured_prompts), "Expected [Image 1] label in prompt"
     assert not any(b"\xff\xd8" in p.encode("utf-8", errors="replace") for p in captured_prompts), \
         "Raw bytes must not appear in prompt"
 

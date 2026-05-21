@@ -45,6 +45,7 @@ export default function ProjectSettingsDialog({ project, onClose }: Props) {
   const [name, setName] = useState(project.name)
   const [description, setDescription] = useState(project.description ?? '')
   const [threshold, setThreshold] = useState(project.crystallisation_threshold)
+  const [passes, setPasses] = useState(project.crystallisation_passes ?? 1)
   const [chunkMin, setChunkMin] = useState(project.chunk_min_size)
   const [chunkMax, setChunkMax] = useState(project.chunk_max_size)
   const [dims, setDims] = useState<RatingDimension[]>(project.rating_dimensions)
@@ -102,6 +103,20 @@ export default function ProjectSettingsDialog({ project, onClose }: Props) {
   const selectedLlmIsPersonal = llmKeySource === 'personal'
   const selectedEmbIsPersonal = embKeySource === 'personal'
 
+  const { data: aiStatus } = useQuery({
+    queryKey: ['ai-rating-status', project.id],
+    queryFn: () => api.aiRating.status(project.id),
+  })
+  const unconfirmedAiCount = aiStatus?.unconfirmed_ai_count ?? 0
+
+  const deleteUnconfirmedAi = useMutation({
+    mutationFn: () => api.aiRating.deleteUnconfirmed(project.id),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['ai-rating-status', project.id] })
+      qc.invalidateQueries({ queryKey: ['ratings', project.id] })
+    },
+  })
+
   const deleteProject = useMutation({
     mutationFn: () => api.projects.delete(project.id),
     onSuccess: () => {
@@ -122,6 +137,7 @@ export default function ProjectSettingsDialog({ project, onClose }: Props) {
         description: description || undefined,
         rating_dimensions: dims,
         crystallisation_threshold: threshold,
+        crystallisation_passes: passes,
         ...(isImage ? {} : { chunk_min_size: chunkMin, chunk_max_size: chunkMax }),
         llm_model: llmModel || undefined,
         embedding_model: embModel || undefined,
@@ -280,6 +296,20 @@ export default function ProjectSettingsDialog({ project, onClose }: Props) {
                   </p>
                 </div>
 
+                <div>
+                  <label style={labelStyle}>Crystallisation passes</label>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <input
+                      type="number" min={1} max={10} value={passes}
+                      onChange={e => setPasses(Math.max(1, Number(e.target.value)))}
+                      style={{ ...inputStyle, width: 80 }}
+                    />
+                  </div>
+                  <p style={{ margin: '5px 0 0', fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.5 }}>
+                    How many independent sample groups to analyse per dimension before synthesising a final summary. 1 = current behaviour. Higher values cover more of your ratings at the cost of extra LLM calls (passes + 1 calls per dimension). Effective only when ratings ≥ passes × 10 — the system reduces passes automatically if there are not enough ratings.
+                  </p>
+                </div>
+
                 {!isImage && (
                   <div>
                     <label style={labelStyle}>Chunk size</label>
@@ -344,23 +374,48 @@ export default function ProjectSettingsDialog({ project, onClose }: Props) {
           {/* Danger zone */}
           <div style={{ marginTop: 28, padding: '16px', borderRadius: 7, border: '1px solid rgba(200,0,0,0.2)', background: 'rgba(200,0,0,0.04)' }}>
             <p style={{ margin: '0 0 12px', fontSize: 13, fontWeight: 700, color: '#c00' }}>Danger zone</p>
-            <button
-              type="button"
-              onClick={() => confirm(`Permanently delete "${project.name}" and all its data?`) && deleteProject.mutate()}
-              disabled={deleteProject.isPending}
-              style={{
-                padding: '7px 16px',
-                border: '1px solid #c00',
-                borderRadius: 6,
-                color: '#c00',
-                background: 'none',
-                cursor: deleteProject.isPending ? 'default' : 'pointer',
-                fontSize: 13,
-                fontWeight: 500,
-              }}
-            >
-              {deleteProject.isPending ? 'Deleting…' : 'Delete project'}
-            </button>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+              {unconfirmedAiCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (confirm(`Discard ${unconfirmedAiCount} unconfirmed AI rating${unconfirmedAiCount === 1 ? '' : 's'}? This cannot be undone.`)) {
+                      deleteUnconfirmedAi.mutate()
+                    }
+                  }}
+                  disabled={deleteUnconfirmedAi.isPending}
+                  style={{
+                    padding: '7px 16px',
+                    border: '1px solid #c00',
+                    borderRadius: 6,
+                    color: '#c00',
+                    background: 'none',
+                    cursor: deleteUnconfirmedAi.isPending ? 'default' : 'pointer',
+                    fontSize: 13,
+                    fontWeight: 500,
+                  }}
+                >
+                  {deleteUnconfirmedAi.isPending ? 'Discarding…' : `Discard AI ratings (${unconfirmedAiCount})`}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => confirm(`Permanently delete "${project.name}" and all its data?`) && deleteProject.mutate()}
+                disabled={deleteProject.isPending}
+                style={{
+                  padding: '7px 16px',
+                  border: '1px solid #c00',
+                  borderRadius: 6,
+                  color: '#c00',
+                  background: 'none',
+                  cursor: deleteProject.isPending ? 'default' : 'pointer',
+                  fontSize: 13,
+                  fontWeight: 500,
+                }}
+              >
+                {deleteProject.isPending ? 'Deleting…' : 'Delete project'}
+              </button>
+            </div>
           </div>
         </div>
 

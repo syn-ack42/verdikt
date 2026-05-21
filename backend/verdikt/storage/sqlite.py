@@ -52,6 +52,7 @@ class SQLiteProjectStore(ProjectStore):
             chunk_min_size=p.chunk_min_size,
             chunk_max_size=p.chunk_max_size,
             crystallisation_threshold=p.crystallisation_threshold,
+            crystallisation_passes=p.crystallisation_passes,
             min_profile_confidence=p.min_profile_confidence,
             llm_model=p.llm_model,
             embedding_model=p.embedding_model,
@@ -72,6 +73,7 @@ class SQLiteProjectStore(ProjectStore):
             chunk_min_size=r.chunk_min_size,
             chunk_max_size=r.chunk_max_size,
             crystallisation_threshold=r.crystallisation_threshold,
+            crystallisation_passes=getattr(r, 'crystallisation_passes', 1) or 1,
             min_profile_confidence=getattr(r, 'min_profile_confidence', 0.9) or 0.9,
             llm_model=getattr(r, 'llm_model', None),
             embedding_model=getattr(r, 'embedding_model', None),
@@ -535,6 +537,18 @@ class SQLiteRatingStore(RatingStore):
             sql_delete(RatingRow).where(RatingRow.material_item_id == material_item_id)
         )
         self._s.flush()
+
+    def delete_unconfirmed_ai(self, project_id: str) -> int:
+        """Delete all unconfirmed AI ratings for a project. Returns count deleted."""
+        result = self._s.execute(
+            sql_delete(RatingRow).where(
+                RatingRow.project_id == project_id,
+                RatingRow.is_ai == True,  # noqa: E712
+                RatingRow.skipped == False,  # noqa: E712
+            )
+        )
+        self._s.flush()
+        return result.rowcount
 
     def list_unconfirmed_ai(self, project_id: str) -> list[Rating]:
         rows = self._s.execute(

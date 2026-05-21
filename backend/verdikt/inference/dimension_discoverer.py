@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time as _time
 from typing import Callable
 
 import httpx
@@ -8,14 +9,8 @@ import httpx
 from verdikt.core.models import Chunk, DiscoveryAnalysisResult, DiscoveryRating, DimensionProposal, Project
 from verdikt.inference.prompts import PROMPT_KEYS, load_prompts, render
 from verdikt.inference.resolver import LLMTarget
+from verdikt.llm_activity import bus as _bus
 
-
-_MAX_WORDS = 300
-
-
-def _truncate(text: str, max_words: int = _MAX_WORDS) -> str:
-    words = text.split()
-    return " ".join(words[:max_words]) + " …" if len(words) > max_words else text
 
 
 def _preference_label(preference: float) -> str:
@@ -29,9 +24,10 @@ def _preference_label(preference: float) -> str:
 
 
 class DimensionDiscoverer:
-    def __init__(self, target: LLMTarget, prompts: dict[str, str] | None = None) -> None:
+    def __init__(self, target: LLMTarget, prompts: dict[str, str] | None = None, activity_user_id: str | None = None) -> None:
         self._target = target
         self._prompts = prompts or dict(PROMPT_KEYS)
+        self._activity_user_id = activity_user_id
 
     def analyse(
         self,
@@ -88,8 +84,7 @@ class DimensionDiscoverer:
             import base64
             image_b64 = base64.b64encode(chunk.content).decode()
         else:
-            content_repr = _truncate(chunk.content)  # type: ignore[arg-type]
-            content_block = f"\n\nPassage:\n{content_repr}"
+            content_block = f"\n\nPassage:\n{chunk.content}"  # type: ignore[arg-type]
             image_b64 = None
 
         reason_block = f' The user said: "{dr.reason}".' if dr.reason else ""
@@ -102,7 +97,7 @@ class DimensionDiscoverer:
         )
 
         try:
-            raw, pt, ct = self._call_llm(prompt, image_b64)
+            raw, pt, ct = self._call_llm(prompt, image_b64, context="Discover · Describe")
             parsed = json.loads(raw)
             qualities = parsed.get("qualities", "").strip()
             return qualities, pt, ct
@@ -121,18 +116,16 @@ class DimensionDiscoverer:
         liked = sorted([(p, q) for p, q in descriptions if p > 0], key=lambda x: -x[0])
         disliked = sorted([(p, q) for p, q in descriptions if p < 0], key=lambda x: x[0])
 
-        liked_block = "\n".join(
-            f"  [{_preference_label(p)}] {q}" for p, q in liked
-        ) or "  (none)"
-        disliked_block = "\n".join(
-            f"  [{_preference_label(p)}] {q}" for p, q in disliked
-        ) or "  (none)"
+        liked_block = "\n\n".join(
+            f"[{_preference_label(p)}] {q}" for p, q in liked
+        ) or "(none)"
+        disliked_block = "\n\n".join(
+            f"[{_preference_label(p)}] {q}" for p, q in disliked
+        ) or "(none)"
 
-        existing_block = ""
-        if project.rating_dimensions:
-            existing_block = "\n\nExisting rating dimensions (already defined for this project):\n" + "\n".join(
-                f"  - {d.name}: {d.description}" for d in project.rating_dimensions
-            )
+        existing_block = "\n".join(
+            f"  - {d.name}: {d.description}" for d in project.rating_dimensions
+        ) or "(none)"
 
         domain_hint = "images" if project.domain == "image" else "text content"
 
@@ -145,7 +138,7 @@ class DimensionDiscoverer:
         )
 
         try:
-            raw, pt, ct = self._call_llm(prompt)
+            raw, pt, ct = self._call_llm(prompt, context="Discover · Extract")
             parsed = json.loads(raw)
 
             proposals = [
@@ -175,10 +168,30 @@ class DimensionDiscoverer:
                 "Analysis failed — LLM could not be reached or returned unparseable output."
             ) from exc
 
-    def _call_llm(self, prompt: str, image_b64: str | None = None) -> tuple[str, int, int]:
-        if self._target.provider in ("venice", "openrouter"):
-            return self._call_openai_compat(prompt, image_b64)
-        return self._call_ollama(prompt, image_b64)
+    def _call_llm(self, prompt: str, image_b64: str | None = None, context: str = "Discover") -> tuple[str, int, int]:
+        event_id = None
+        if self._activity_user_id:
+            event_id = _bus.start(
+                user_id=self._activity_user_id,
+                context=context,
+                provider=self._target.provider,
+                model=self._target.model,
+                prompt=prompt,
+                image_count=1 if image_b64 else 0,
+            )
+        t0 = _time.monotonic()
+        try:
+            if self._target.provider in ("venice", "openrouter"):
+                result = self._call_openai_compat(prompt, image_b64)
+            else:
+                result = self._call_ollama(prompt, image_b64)
+        except Exception as exc:
+            if event_id:
+                _bus.error(self._activity_user_id, event_id, str(exc), int((_time.monotonic() - t0) * 1000))
+            raise
+        if event_id:
+            _bus.complete(self._activity_user_id, event_id, result[0], result[1], result[2], int((_time.monotonic() - t0) * 1000))
+        return result
 
     def _call_openai_compat(self, prompt: str, image_b64: str | None = None) -> tuple[str, int, int]:
         if image_b64 is not None:

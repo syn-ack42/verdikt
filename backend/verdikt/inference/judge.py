@@ -3,23 +3,16 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import time as _time
 
 import httpx
 
 from verdikt.core.models import PreferenceProfile, Project
 from verdikt.inference.prompts import PROMPT_KEYS, load_prompts, render
 from verdikt.inference.resolver import LLMTarget
+from verdikt.llm_activity import bus as _bus
 
 log = logging.getLogger(__name__)
-
-_MAX_WORDS = 400
-
-
-def _truncate(text: str, max_words: int = _MAX_WORDS) -> str:
-    words = text.split()
-    if len(words) <= max_words:
-        return text
-    return " ".join(words[:max_words]) + " …"
 
 
 class LLMJudge:
@@ -29,11 +22,15 @@ class LLMJudge:
         timeout: float = 300.0,
         temperature: float | None = None,
         prompts: dict[str, str] | None = None,
+        activity_user_id: str | None = None,
+        activity_context: str = "Judge",
     ) -> None:
         self._target = target
         self._timeout = timeout
         self._temperature = temperature
         self._prompts = prompts or dict(PROMPT_KEYS)
+        self._activity_user_id = activity_user_id
+        self._activity_context = activity_context
         # Accumulates (prompt_tokens, completion_tokens) per call; flush after each run.
         self.usage: list[tuple[int, int]] = []
 
@@ -79,7 +76,7 @@ class LLMJudge:
             SCORE_RUBRIC=score_rubric,
             OVERALL_SUMMARY=profile.overall_summary,
             DIM_LINES=dim_lines,
-            CONTENT="" if is_image else _truncate(chunk_content),  # type: ignore[arg-type]
+            CONTENT="" if is_image else chunk_content,  # type: ignore[arg-type]
             RESPONSE_SCHEMA=response_schema,
         )
 
@@ -91,9 +88,29 @@ class LLMJudge:
         return scores, overall, explanations, description
 
     def _call_llm(self, prompt: str, image_b64: str | None = None) -> tuple[str, int, int]:
-        if self._target.provider in ("venice", "openrouter"):
-            return self._call_openai_compat(prompt, image_b64)
-        return self._call_ollama(prompt, image_b64)
+        event_id = None
+        if self._activity_user_id:
+            event_id = _bus.start(
+                user_id=self._activity_user_id,
+                context=self._activity_context,
+                provider=self._target.provider,
+                model=self._target.model,
+                prompt=prompt,
+                image_count=1 if image_b64 else 0,
+            )
+        t0 = _time.monotonic()
+        try:
+            if self._target.provider in ("venice", "openrouter"):
+                result = self._call_openai_compat(prompt, image_b64)
+            else:
+                result = self._call_ollama(prompt, image_b64)
+        except Exception as exc:
+            if event_id:
+                _bus.error(self._activity_user_id, event_id, str(exc), int((_time.monotonic() - t0) * 1000))
+            raise
+        if event_id:
+            _bus.complete(self._activity_user_id, event_id, result[0], result[1], result[2], int((_time.monotonic() - t0) * 1000))
+        return result
 
     def _call_openai_compat(self, prompt: str, image_b64: str | None = None) -> tuple[str, int, int]:
         if image_b64 is not None:

@@ -300,6 +300,7 @@ Each project has independently configurable:
 - **Name and description**
 - **Rating dimensions** — name, description, and weight; dimensions with existing ratings show a warning if you change their meaning
 - **Crystallisation threshold** — minimum non-skipped ratings required before crystallisation
+- **Crystallisation passes** — number of independent sample groups to run during crystallisation; each group gets its own LLM call and the results are synthesised. Higher values cover more of the corpus at the cost of more LLM calls. Auto-reduces if there aren't enough ratings to fill all groups.
 - **Chunk size (text projects only)** — min/max word count per chunk; not shown for image projects since each image is always one chunk
 - **Language model** — override the domain default for this project; choose from enabled catalog models
 - **Embedding model (text projects only)** — override the bundled default; changing this after the pipeline has run requires re-running the pipeline to re-embed all works
@@ -374,6 +375,12 @@ The first registered user is automatically an admin. Admins have access to:
 - Enable/disable models for user selection
 - Set per-domain LLM defaults
 - Edit model type, domain classification, display name, and description
+
+### Site Settings (`/admin/settings`)
+
+- Configure per-user storage limits and daily token grant defaults
+- SMTP credentials for email confirmation (can also be set via `VERDIKT_SMTP_*` env vars)
+- **AI Prompts** — customise the instructions sent to the LLM for each stage (scoring text, scoring images, crystalliser dimension summary, crystalliser multi-pass synthesis, crystalliser overall synthesis, discovery quality description, discovery dimension extraction). Leave blank to use the built-in defaults. Placeholders are highlighted in the editor; click a token pill to insert it.
 
 ## OAuth login
 

@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Navigate, Outlet, useLocation } from 'react-router-dom'
 import { api } from '../api/client'
 import type { User } from '../api/types'
+import LLMActivityPanel from './LLMActivityPanel'
 
 export default function ProtectedRoute() {
   const location = useLocation()
@@ -22,5 +23,10 @@ export default function ProtectedRoute() {
     return <Navigate to="/settings/password" replace />
   }
 
-  return <Outlet context={{ user }} />
+  return (
+    <>
+      <Outlet context={{ user }} />
+      <LLMActivityPanel />
+    </>
+  )
 }

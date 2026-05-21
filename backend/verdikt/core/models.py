@@ -92,6 +92,7 @@ class Project(BaseModel):
     chunk_min_size: int = 600   # domain-native units: words for text, seconds for audio, etc.
     chunk_max_size: int = 800
     crystallisation_threshold: int = 10
+    crystallisation_passes: int = 1
     min_profile_confidence: float = 0.9
     llm_model: Optional[str] = None        # overrides global config.inference.ollama_model when set
     embedding_model: Optional[str] = None  # overrides global config.inference.embedding_model when set

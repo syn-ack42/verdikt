@@ -135,14 +135,14 @@ Deps: `pystray>=0.19`, `Pillow>=10`. Entry point: `python -m tray` from `distrib
 - Chunker: `TextChunker` (paragraph-aware word-count windows, configurable min/max per project)
 - Embedder: `SentenceTransformerEmbedder` (bundled, no Ollama needed); Ollama embedding models selectable via catalog
 - LLM: any Ollama text/any-domain model; must be set as catalog default or overridden per project
-- Rating UI: renders chunk text; crystalliser uses full text content as examples in LLM prompts
+- Rating UI: renders chunk text; crystalliser uses full text content as examples in LLM prompts wrapped in `<example score="N.N">…</example>` XML tags, with `Highest-rated` and `Lowest-rated` sections separated by `---`
 
 ### Image projects
 - Chunker: `IdentityChunker` (1 image = 1 chunk, always; chunk size settings hidden in UI)
 - Embedder: `CLIPEmbedder` using `openai/clip-vit-base-patch32` via HuggingFace `transformers`; not catalog-managed
 - LLM: must be a vision-capable Ollama model; `LLMJudge` sends base64-encoded image bytes in Ollama's `images` field
 - Rating UI: renders `<img src="data:image/jpeg;base64,...">` using `chunk_domain` flag from API
-- Crystalliser: image chunks use positional label `[image #N]` in LLM prompts (no text content to quote)
+- Crystalliser: image chunks use sequential label `[Image N]` in LLM prompts (where N is 1-indexed order within the prompt, not the chunk's storage position); actual image bytes are attached separately via Ollama's `images` field or OpenAI-compat's `image_url` content blocks
 - AI rater: skips text-embedding similarity ordering (CLIP cannot embed text summaries); uses random ordering instead
 
 ### Model catalog
@@ -152,6 +152,17 @@ Deps: `pystray>=0.19`, `Pillow>=10`. Entry point: `python -m tray` from `distrib
 - `GET /api/models/defaults` → `{llm_by_domain: {text: model_id|null, image: model_id|null}}`
 - `GET /api/models/domain-availability` → `{text: bool, image: bool}` — domains with no enabled LLM are disabled in project create
 - `POST /api/admin/models` — manually register local models (e.g. sentence-transformer embedding models); upserts by id
+
+## Multi-pass crystallisation
+
+`ProfileCrystalliser` supports a configurable k-pass map-reduce strategy that covers more of the rating corpus when `crystallisation_passes > 1`:
+
+1. **Split**: ratings are shuffled (seeded by `len(scored)` for reproducibility) and divided into k equal non-overlapping groups via `_split_passes(scored, passes)`.
+2. **Per-pass summarisation**: each group runs the `prompt.crystalliser.dimension` prompt independently, producing one summary per pass.
+3. **Synthesis**: if k > 1 and all passes produce summaries, a final `prompt.crystalliser.synthesis` call merges them into a single 2–4 sentence dimension summary.
+4. **Auto-reduction**: `actual_passes = max(1, min(requested_passes, len(scored) // (2 * _TOP_N)))` — groups must contain at least `_TOP_N` (5) high + 5 low samples. With < 10 ratings the system falls back to 1 pass silently.
+
+Per-project setting: `Project.crystallisation_passes` (default 1, persisted in `projects.crystallisation_passes` column via additive migration in `deps.py`). Configurable in `ProjectSettingsDialog` → Advanced section. Admin-customisable prompt key: `prompt.crystalliser.synthesis` (tokens: `PASS_COUNT`, `DIM_NAME`, `DIM_DESCRIPTION`, `ANALYSES_BLOCK`).
 
 ## Token usage & budget
 
@@ -306,6 +317,7 @@ Ollama has no built-in auth, but admins may put it behind a reverse proxy that r
 10. ✅ `RoyalRoadPlugin` — HTML scraping, two-stage Gaussian chapter+paragraph sampling, login/following-list support, works search box
 11. ✅ Venice.ai integration (Phase 1) — admin-managed API key + model sync; `LLMTarget` abstraction; Venice LLM + embedding in all inference paths; cost notice in project settings; OpenRouter integration (same code path, no embeddings); optional Ollama Bearer-token auth forwarded to all Ollama HTTP calls and catalog sync
 12. ✅ Desktop distribution — `distribution/` subdirectory: three Docker Compose variants (native Ollama / Docker Ollama / cloud-only), tkinter setup wizard with empty-dir validation and data folder picker, pystray tray launcher with green/grey status icon and start/stop/restart/logs menu, platform installers (Inno Setup 6 / pkgbuild / bash)
+13. ✅ Prompt quality + multi-pass crystallisation — XML `<example score="N.N">` chunk boundaries in crystalliser prompts; `---` separators between sections; configurable `crystallisation_passes` per project with k-pass map-reduce + synthesis LLM call; `prompt.crystalliser.synthesis` admin-customisable prompt; fixed Discovery dimension-extraction prompt layout; PromptEditor pill highlighting (blue = used, grey = unused, overlay removed)
 
 ## Discovery mode
 

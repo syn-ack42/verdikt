@@ -120,7 +120,7 @@ def crystallise_profile(
 
     config = get_config()
     target = resolve_llm_target(proj, config, auth_session, user_id=user.id)
-    crystalliser = ProfileCrystalliser(target, prompts=load_prompts(auth_session))
+    crystalliser = ProfileCrystalliser(target, prompts=load_prompts(auth_session), activity_user_id=user.id)
     _crystallise_status[project_id] = {"running": True, "tokens_prompt": 0, "tokens_completion": 0}
     log.info("crystallise: starting for project %s (user=%s, model=%s, ratings=%d)",
              project_id, user.id, target.model, len(non_skipped))
@@ -194,7 +194,7 @@ async def crystallise_stream(
 
     config = get_config()
     target = resolve_llm_target(proj, config, auth_session, user_id=user.id)
-    crystalliser = ProfileCrystalliser(target, prompts=load_prompts(auth_session))
+    crystalliser = ProfileCrystalliser(target, prompts=load_prompts(auth_session), activity_user_id=user.id)
 
     _user = user
     _user_id = user.id

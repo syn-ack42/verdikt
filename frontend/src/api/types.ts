@@ -26,6 +26,7 @@ export interface SiteSettings {
   'prompt.judge.text': string
   'prompt.judge.image': string
   'prompt.crystalliser.dimension': string
+  'prompt.crystalliser.synthesis': string
   'prompt.crystalliser.overall': string
   'prompt.discoverer.qualities': string
   'prompt.discoverer.dimensions': string
@@ -72,6 +73,7 @@ export interface Project {
   chunk_min_size: number
   chunk_max_size: number
   crystallisation_threshold: number
+  crystallisation_passes: number
   min_profile_confidence: number
   llm_model: string | null
   embedding_model: string | null
@@ -346,6 +348,7 @@ export interface AIRatingStatus {
   running: boolean
   profile_version: number | null
   profile_stale: boolean
+  dims_mismatch: boolean
   chunks_rated: number
   batches_completed: number
   last_batch_avg: number | null
@@ -391,6 +394,21 @@ export type BatchIngestEvent =
   | { type: 'paused'; batch: number; total_fetched: number }
   | { type: 'error'; error: string }
 
+
+export interface LLMCallEvent {
+  id: string
+  timestamp: string
+  context: string
+  provider: string
+  model: string
+  prompt: string
+  image_count: number
+  response: string | null
+  prompt_tokens: number
+  completion_tokens: number
+  duration_ms: number | null
+  error: string | null
+}
 
 export interface AppConfig {
   ai_preview_text: boolean

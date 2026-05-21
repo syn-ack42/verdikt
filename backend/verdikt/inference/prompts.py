@@ -32,7 +32,10 @@ JUDGE_TEXT_PROMPT = (
     "Their overall preferences:\n{{OVERALL_SUMMARY}}\n\n"
     "Per-dimension preferences (typical score = their historical average for calibration):\n{{DIM_LINES}}\n\n"
     "Passage to evaluate:\n{{CONTENT}}\n\n"
-    "Respond with a JSON object only (no prose, no markdown):\n{{RESPONSE_SCHEMA}}"
+    "Respond with a single JSON object — no prose, no markdown, no code fences. "
+    "Every key in the schema is required; omitting any dimension key or the 'description' field is an error. "
+    "The 'description' must be a neutral factual summary of the passage content — no evaluative language:\n"
+    "{{RESPONSE_SCHEMA}}"
 )
 
 JUDGE_IMAGE_PROMPT = (
@@ -41,7 +44,10 @@ JUDGE_IMAGE_PROMPT = (
     "Their overall preferences:\n{{OVERALL_SUMMARY}}\n\n"
     "Per-dimension preferences (typical score = their historical average for calibration):\n{{DIM_LINES}}\n\n"
     "Evaluate the attached image.\n\n"
-    "Respond with a JSON object only (no prose, no markdown):\n{{RESPONSE_SCHEMA}}"
+    "Respond with a single JSON object — no prose, no markdown, no code fences. "
+    "Every key in the schema is required; omitting any dimension key or the 'description' field is an error. "
+    "The 'description' must be a neutral factual summary of what the image shows — no evaluative language:\n"
+    "{{RESPONSE_SCHEMA}}"
 )
 
 # ---- ProfileCrystalliser ----
@@ -52,20 +58,32 @@ CRYSTALLISER_DIMENSION_PROMPT = (
     "{{CONTRAST_INSTRUCTION}}\n\n"
     "Write 2–4 sentences that describe the specific properties of {{DOMAIN}} that drive "
     "a high vs low score on '{{DIM_NAME}}' for this user. "
-    "Be concrete: name the actual visual qualities, subjects, styles, techniques, or content "
+    "Be concrete: name the actual qualities, subjects, styles, techniques, or content "
     "characteristics you observe — not just that the user 'prefers high-scoring' examples, "
-    "which would be a tautology. "
+    "which would be a tautology.\n\n"
     'Respond with a JSON object: {"summary": "<your summary here>"}'
+)
+
+CRYSTALLISER_SYNTHESIS_PROMPT = (
+    "You have received {{PASS_COUNT}} independent analyses of different sample groups "
+    "for the dimension '{{DIM_NAME}}': {{DIM_DESCRIPTION}}.\n\n"
+    "Analyses:\n\n{{ANALYSES_BLOCK}}\n\n"
+    "Synthesise these into a single 2–4 sentence description of what specifically drives "
+    "a high vs low score on '{{DIM_NAME}}' for this user. "
+    "Where analyses agree, reinforce the pattern. "
+    "Where they describe different but complementary aspects, integrate both into a coherent picture. "
+    "Only note genuine contradictions if multiple analyses clearly disagree.\n\n"
+    'Respond with a JSON object: {"summary": "<your synthesis here>"}'
 )
 
 CRYSTALLISER_OVERALL_PROMPT = (
     "A user's preferences have been analysed across {{DIM_COUNT}} dimensions:\n\n"
     "{{DIMENSIONS_LIST}}\n\n"
     "Write a 3–5 sentence synthesis of this user's overall preferences. "
-    "Focus on the concrete visual or content qualities that characterise what they enjoy — "
+    "Focus on the concrete qualities that characterise what they enjoy — "
     "drawing out patterns that cut across multiple dimensions where they exist. "
-    "Avoid restating each dimension in turn; synthesise into a coherent picture of their taste. "
-    '{"summary": "<your summary here>"}'
+    "Avoid restating each dimension in turn; synthesise into a coherent picture of their taste.\n\n"
+    'Respond with a JSON object: {"summary": "<your summary here>"}'
 )
 
 # ---- DimensionDiscoverer ----
@@ -86,9 +104,12 @@ DISCOVERER_DIMENSIONS_PROMPT = (
     "You are helping a user discover what they care about in {{DOMAIN}}. "
     "Below are quality-descriptions of samples they reacted to strongly, "
     "labelled by how much they liked or disliked each sample.\n\n"
-    "LIKED samples:\n{{LIKED_BLOCK}}\n\n"
-    "DISLIKED samples:\n{{DISLIKED_BLOCK}}"
-    "{{EXISTING_BLOCK}}\n\n"
+    "LIKED samples:\n\n{{LIKED_BLOCK}}\n\n"
+    "---\n\n"
+    "DISLIKED samples:\n\n{{DISLIKED_BLOCK}}\n\n"
+    "---\n\n"
+    "Existing rating dimensions (already defined):\n\n{{EXISTING_BLOCK}}\n\n"
+    "---\n\n"
     "Based on the contrast between liked and disliked qualities, identify 3–6 rating "
     "dimensions that capture what matters most to this user.\n\n"
     "For each proposed dimension:\n"
@@ -115,6 +136,7 @@ PROMPT_KEYS: dict[str, str] = {
     "prompt.judge.text":                 JUDGE_TEXT_PROMPT,
     "prompt.judge.image":                JUDGE_IMAGE_PROMPT,
     "prompt.crystalliser.dimension":     CRYSTALLISER_DIMENSION_PROMPT,
+    "prompt.crystalliser.synthesis":     CRYSTALLISER_SYNTHESIS_PROMPT,
     "prompt.crystalliser.overall":       CRYSTALLISER_OVERALL_PROMPT,
     "prompt.discoverer.qualities":       DISCOVERER_QUALITIES_PROMPT,
     "prompt.discoverer.dimensions":      DISCOVERER_DIMENSIONS_PROMPT,

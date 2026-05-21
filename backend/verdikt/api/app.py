@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
-from verdikt.api.routers import admin, ai_rating, auth, batch_ingest, discovery, export, models, pipeline, plugins, profile, projects, rating, storage, usage, works
+from verdikt.api.routers import admin, ai_rating, auth, batch_ingest, discovery, export, llm_activity, models, pipeline, plugins, profile, projects, rating, storage, usage, works
 from verdikt.core.config import AppConfig
 
 
@@ -81,6 +81,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     app.include_router(ai_rating.router)
     app.include_router(discovery.router)
     app.include_router(usage.router)
+    app.include_router(llm_activity.router)
 
     @app.get("/api/config", tags=["config"])
     def get_public_config() -> dict:

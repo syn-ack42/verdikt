@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import base64
 import json
 import logging
+import random
+import time as _time
 import uuid
 from datetime import datetime, timezone
 
@@ -12,23 +15,22 @@ log = logging.getLogger(__name__)
 from verdikt.core.models import Chunk, DimensionProfile, PreferenceProfile, Project, Rating
 from verdikt.inference.prompts import PROMPT_KEYS, load_prompts, render
 from verdikt.inference.resolver import LLMTarget
+from verdikt.llm_activity import bus as _bus
 
 
-_MAX_WORDS_PER_EXAMPLE = 400
 _TOP_N = 5
 
 
-def _truncate(text: str, max_words: int) -> str:
-    words = text.split()
-    if len(words) <= max_words:
-        return text
-    return " ".join(words[:max_words]) + " …"
-
-
 class ProfileCrystalliser:
-    def __init__(self, target: LLMTarget, prompts: dict[str, str] | None = None) -> None:
+    def __init__(
+        self,
+        target: LLMTarget,
+        prompts: dict[str, str] | None = None,
+        activity_user_id: str | None = None,
+    ) -> None:
         self._target = target
         self._prompts = prompts or dict(PROMPT_KEYS)
+        self._activity_user_id = activity_user_id
 
     def crystallise(
         self,
@@ -51,7 +53,8 @@ class ProfileCrystalliser:
                  self._target.provider, self._target.model)
 
         for dim in project.rating_dimensions:
-            scored: list[tuple[float, str]] = []
+            # (score, text_content_or_description, image_bytes_or_None)
+            scored: list[tuple[float, str | None, bytes | None]] = []
             for r in ratings:
                 if r.skipped:
                     continue
@@ -62,12 +65,10 @@ class ProfileCrystalliser:
                 if chunk is None:
                     continue
                 if isinstance(chunk.content, str):
-                    label = chunk.content
-                elif chunk.description:
-                    label = f"[image #{chunk.position + 1}: {chunk.description}]"
+                    scored.append((score, chunk.content, None))
                 else:
-                    label = f"[image #{chunk.position + 1}]"
-                scored.append((score, label))
+                    img_bytes = chunk.content if isinstance(chunk.content, bytes) and chunk.content else None
+                    scored.append((score, chunk.description, img_bytes))
 
             if not scored:
                 dimensions.append(DimensionProfile(
@@ -78,58 +79,110 @@ class ProfileCrystalliser:
                 ))
                 continue
 
-            typical_score = sum(s for s, _ in scored) / len(scored)
-            scored.sort(key=lambda x: x[0])
-            bottom = scored[:_TOP_N]
-            top = scored[-_TOP_N:]
-            score_range = scored[-1][0] - scored[0][0]
-
-            is_image = any(label.startswith("[image") for _, label in scored)
+            is_image = any(img is not None for _, _, img in scored)
             domain_hint = "images" if is_image else "text passages"
+            typical_score = sum(s[0] for s in scored) / len(scored)
 
-            examples_text = f"Highest-rated examples (scores {top[0][0]:.1f}–{top[-1][0]:.1f}):\n"
-            for score, content in reversed(top):
-                examples_text += f"  [{score:.1f}] {_truncate(content, _MAX_WORDS_PER_EXAMPLE)}\n\n"
-            examples_text += f"Lowest-rated examples (scores {bottom[0][0]:.1f}–{bottom[-1][0]:.1f}):\n"
-            for score, content in bottom:
-                examples_text += f"  [{score:.1f}] {_truncate(content, _MAX_WORDS_PER_EXAMPLE)}\n\n"
+            # Determine actual pass count: capped by how many groups of ≥2×_TOP_N we can form
+            requested_passes = getattr(project, "crystallisation_passes", 1) or 1
+            actual_passes = max(1, min(requested_passes, len(scored) // (2 * _TOP_N)))
 
-            if score_range < 1.0:
-                # Low variance: scores are clustered, no strong contrast to exploit
-                contrast_instruction = (
-                    f"Note: the scores are tightly clustered ({scored[0][0]:.1f}–{scored[-1][0]:.1f}), "
-                    f"so there is little contrast between 'high' and 'low' here. "
-                    f"Instead, describe the common properties shared across all examples that explain "
-                    f"why this dimension scores {'consistently high' if typical_score >= 3.0 else 'consistently low'}."
+            pass_summaries: list[str] = []
+
+            for pass_idx, group in enumerate(self._split_passes(scored, actual_passes)):
+                group_sorted = sorted(group, key=lambda x: x[0])
+                bottom = group_sorted[:_TOP_N]
+                top = group_sorted[-_TOP_N:]
+                score_range = group_sorted[-1][0] - group_sorted[0][0]
+
+                # Build examples text; images become [Image N] references, bytes collected in order
+                image_counter = 0
+                images_for_prompt: list[bytes] = []
+
+                def _fmt(score: float, content: str | None, img_bytes: bytes | None) -> str:
+                    nonlocal image_counter
+                    if img_bytes is not None:
+                        image_counter += 1
+                        images_for_prompt.append(img_bytes)
+                        label = f"[Image {image_counter}]"
+                        if content:
+                            label += f" — {content}"
+                        return f'<example score="{score:.1f}">\n{label}\n</example>\n\n'
+                    return f'<example score="{score:.1f}">\n{content}\n</example>\n\n'
+
+                examples_text = f"Highest-rated examples (scores {top[0][0]:.1f}–{top[-1][0]:.1f}):\n\n"
+                for s, c, i in reversed(top):
+                    examples_text += _fmt(s, c, i)
+                examples_text += f"---\n\nLowest-rated examples (scores {bottom[0][0]:.1f}–{bottom[-1][0]:.1f}):\n\n"
+                for s, c, i in bottom:
+                    examples_text += _fmt(s, c, i)
+
+                if score_range < 1.0:
+                    contrast_instruction = (
+                        f"Note: the scores are tightly clustered ({group_sorted[0][0]:.1f}–{group_sorted[-1][0]:.1f}), "
+                        f"so there is little contrast between 'high' and 'low' here. "
+                        f"Instead, describe the common properties shared across all examples that explain "
+                        f"why this dimension scores {'consistently high' if typical_score >= 3.0 else 'consistently low'}."
+                    )
+                else:
+                    contrast_instruction = (
+                        "Compare the highest-rated and lowest-rated examples. "
+                        "Identify the specific, concrete properties that are present in the high-scoring "
+                        "examples but absent or reversed in the low-scoring ones."
+                    )
+
+                pass_label = f"Crystallise · {dim.name}" if actual_passes == 1 else f"Crystallise · {dim.name} (pass {pass_idx + 1}/{actual_passes})"
+                prompt = render(
+                    self._prompts.get("prompt.crystalliser.dimension", PROMPT_KEYS["prompt.crystalliser.dimension"]),
+                    DOMAIN=domain_hint,
+                    DIM_NAME=dim.name,
+                    DIM_DESCRIPTION=dim.description,
+                    EXAMPLES=examples_text,
+                    CONTRAST_INSTRUCTION=contrast_instruction,
                 )
+
+                log.debug("crystalliser: calling LLM for dim '%s' pass %d/%d (project=%s)", dim.name, pass_idx + 1, actual_passes, project.id)
+                raw, pt, ct = self._call_llm(prompt, images=images_for_prompt or None, context=pass_label)
+                total_prompt += pt
+                total_completion += ct
+                if on_tokens:
+                    on_tokens(total_prompt, total_completion)
+                try:
+                    parsed = json.loads(raw)
+                    val = parsed.get("summary", "")
+                    pass_summary = (val.strip() if isinstance(val, str) else "") or ""
+                except (json.JSONDecodeError, ValueError):
+                    pass_summary = raw.strip()
+                if pass_summary:
+                    pass_summaries.append(pass_summary)
+
+            if len(pass_summaries) == 0:
+                summary = "Unable to generate summary."
+            elif len(pass_summaries) == 1:
+                summary = pass_summaries[0]
             else:
-                contrast_instruction = (
-                    "Compare the highest-rated and lowest-rated examples. "
-                    "Identify the specific, concrete properties that are present in the high-scoring "
-                    "examples but absent or reversed in the low-scoring ones."
+                analyses_block = "\n\n".join(
+                    f"Analysis {i + 1}:\n{s}" for i, s in enumerate(pass_summaries)
                 )
-
-            prompt = render(
-                self._prompts.get("prompt.crystalliser.dimension", PROMPT_KEYS["prompt.crystalliser.dimension"]),
-                DOMAIN=domain_hint,
-                DIM_NAME=dim.name,
-                DIM_DESCRIPTION=dim.description,
-                EXAMPLES=examples_text,
-                CONTRAST_INSTRUCTION=contrast_instruction,
-            )
-
-            log.debug("crystalliser: calling LLM for dim '%s' (project=%s)", dim.name, project.id)
-            raw, pt, ct = self._call_llm(prompt)
-            total_prompt += pt
-            total_completion += ct
-            if on_tokens:
-                on_tokens(total_prompt, total_completion)
-            try:
-                parsed = json.loads(raw)
-                val = parsed.get("summary", "")
-                summary = (val.strip() if isinstance(val, str) else "") or "Unable to generate summary."
-            except (json.JSONDecodeError, ValueError):
-                summary = raw.strip() or "Unable to generate summary."
+                synth_prompt = render(
+                    self._prompts.get("prompt.crystalliser.synthesis", PROMPT_KEYS["prompt.crystalliser.synthesis"]),
+                    PASS_COUNT=str(len(pass_summaries)),
+                    DIM_NAME=dim.name,
+                    DIM_DESCRIPTION=dim.description,
+                    ANALYSES_BLOCK=analyses_block,
+                )
+                log.debug("crystalliser: synthesising %d passes for dim '%s' (project=%s)", len(pass_summaries), dim.name, project.id)
+                synth_raw, pt, ct = self._call_llm(synth_prompt, context=f"Crystallise · {dim.name} (synthesis)")
+                total_prompt += pt
+                total_completion += ct
+                if on_tokens:
+                    on_tokens(total_prompt, total_completion)
+                try:
+                    parsed = json.loads(synth_raw)
+                    val = parsed.get("summary", "")
+                    summary = (val.strip() if isinstance(val, str) else "") or pass_summaries[0]
+                except (json.JSONDecodeError, ValueError):
+                    summary = synth_raw.strip() or pass_summaries[0]
 
             dimensions.append(DimensionProfile(
                 name=dim.name,
@@ -147,7 +200,7 @@ class ProfileCrystalliser:
             DIM_COUNT=str(len(dimensions)),
             DIMENSIONS_LIST=dimensions_list,
         )
-        overall_raw, opt, oct = self._call_llm(overall_prompt)
+        overall_raw, opt, oct = self._call_llm(overall_prompt, context="Crystallise · Overall")
         total_prompt += opt
         total_completion += oct
         if on_tokens:
@@ -171,19 +224,59 @@ class ProfileCrystalliser:
         )
         return profile, total_prompt, total_completion
 
-    def _call_llm(self, prompt: str) -> tuple[str, int, int]:
-        if self._target.provider in ("venice", "openrouter"):
-            return self._call_openai_compat(prompt)
-        return self._call_ollama(prompt)
+    @staticmethod
+    def _split_passes(
+        scored: list[tuple[float, str | None, bytes | None]],
+        passes: int,
+    ) -> list[list[tuple[float, str | None, bytes | None]]]:
+        """Shuffle scored and divide into `passes` non-overlapping groups of equal size."""
+        rng = random.Random(len(scored))
+        shuffled = scored.copy()
+        rng.shuffle(shuffled)
+        group_size = len(shuffled) // passes
+        return [shuffled[i * group_size:(i + 1) * group_size] for i in range(passes)]
 
-    def _call_openai_compat(self, prompt: str) -> tuple[str, int, int]:
+    def _call_llm(self, prompt: str, images: list[bytes] | None = None, context: str = "Crystallise") -> tuple[str, int, int]:
+        event_id = None
+        if self._activity_user_id:
+            event_id = _bus.start(
+                user_id=self._activity_user_id,
+                context=context,
+                provider=self._target.provider,
+                model=self._target.model,
+                prompt=prompt,
+                image_count=len(images) if images else 0,
+            )
+        t0 = _time.monotonic()
+        try:
+            if self._target.provider in ("venice", "openrouter"):
+                result = self._call_openai_compat(prompt, images)
+            else:
+                result = self._call_ollama(prompt, images)
+        except Exception as exc:
+            if event_id:
+                _bus.error(self._activity_user_id, event_id, str(exc), int((_time.monotonic() - t0) * 1000))
+            raise
+        if event_id:
+            _bus.complete(self._activity_user_id, event_id, result[0], result[1], result[2], int((_time.monotonic() - t0) * 1000))
+        return result
+
+    def _call_openai_compat(self, prompt: str, images: list[bytes] | None = None) -> tuple[str, int, int]:
+        if images:
+            content: object = [
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64.b64encode(img).decode()}"}}
+                for img in images
+            ]
+            content.append({"type": "text", "text": prompt})  # type: ignore[union-attr]
+        else:
+            content = prompt
         try:
             resp = httpx.post(
                 f"{self._target.base_url}/chat/completions",
                 headers={"Authorization": f"Bearer {self._target.api_key}"},
                 json={
                     "model": self._target.model,
-                    "messages": [{"role": "user", "content": prompt}],
+                    "messages": [{"role": "user", "content": content}],
                     "response_format": {"type": "json_object"},
                 },
                 timeout=120.0,
@@ -209,11 +302,19 @@ class ProfileCrystalliser:
         usage = data.get("usage", {})
         return text, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0)
 
-    def _call_ollama(self, prompt: str) -> tuple[str, int, int]:
+    def _call_ollama(self, prompt: str, images: list[bytes] | None = None) -> tuple[str, int, int]:
+        payload: dict = {
+            "model": self._target.model,
+            "prompt": prompt,
+            "format": "json",
+            "stream": False,
+        }
+        if images:
+            payload["images"] = [base64.b64encode(img).decode() for img in images]
         headers = {"Authorization": f"Bearer {self._target.api_key}"} if self._target.api_key else {}
         response = httpx.post(
             f"{self._target.base_url}/api/generate",
-            json={"model": self._target.model, "prompt": prompt, "format": "json", "stream": False},
+            json=payload,
             headers=headers,
             timeout=120.0,
         )

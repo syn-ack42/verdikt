@@ -598,55 +598,66 @@ export default function ProjectDashboard() {
         <span style={{ color: 'var(--border, #ddd)', fontSize: 18, userSelect: 'none' }}>›</span>
 
         {/* Auto-Rate controls */}
-        {aiRatingStatus?.running || aiRatingStopping ? (
-          <button
-            onClick={async () => {
-              setAiRatingStopping(true)
-              try {
-                await api.aiRating.stop(projectId!)
-                refetchAiStatus()
-              } catch {
-                setAiRatingStopping(false)
-              }
-            }}
-            disabled={aiRatingStopping}
-            style={{ padding: '8px 18px', background: 'none', border: '1px solid #f59e0b', color: '#b45309', borderRadius: 6, cursor: aiRatingStopping ? 'default' : 'pointer', fontSize: 14 }}
-          >
-            {aiRatingStopping ? 'Stopping…' : 'Stop Auto-Rate'}
-          </button>
-        ) : (
-          <div style={{ position: 'relative' }}>
+        {(() => {
+          const dimsMismatch = aiRatingStatus?.dims_mismatch ?? false
+          if (aiRatingStatus?.running || aiRatingStopping) return (
             <button
               onClick={async () => {
-                setAiRatingStarting(true)
-                setAiRatingError(null)
+                setAiRatingStopping(true)
                 try {
-                  await api.aiRating.start(projectId!)
+                  await api.aiRating.stop(projectId!)
                   refetchAiStatus()
-                } catch (e: any) {
-                  const msg = e?.message ?? String(e)
-                  if (msg.includes('No crystallised profile')) {
-                    setAiRatingError('Crystallise a profile first before starting AI rating.')
-                  } else if (e?.status === 409) {
-                    setAiRatingError('AI rating is already running.')
-                  } else {
-                    setAiRatingError(msg)
-                  }
-                } finally {
-                  setAiRatingStarting(false)
+                } catch {
+                  setAiRatingStopping(false)
                 }
               }}
-              disabled={aiRatingStarting || !hasProfile}
-              style={{ padding: '8px 18px', background: 'none', border: '1px solid var(--border, #ddd)', borderRadius: 6, cursor: hasProfile ? 'pointer' : 'default', fontSize: 14 }}
+              disabled={aiRatingStopping}
+              style={{ padding: '8px 18px', background: 'none', border: '1px solid #f59e0b', color: '#b45309', borderRadius: 6, cursor: aiRatingStopping ? 'default' : 'pointer', fontSize: 14 }}
             >
-              {aiRatingStarting ? 'Starting…' : 'Auto-Rate ▶'}
+              {aiRatingStopping ? 'Stopping…' : 'Stop Auto-Rate'}
             </button>
-            <span style={{ position: 'absolute', top: 'calc(100% + 3px)', left: 0, fontSize: 11, whiteSpace: 'nowrap',
-              color: hasProfile ? 'var(--text-muted)' : '#b45309' }}>
-              {hasProfile ? 'scores chunks in background' : 'build a profile first'}
-            </span>
-          </div>
-        )}
+          )
+          return (
+            <div style={{ position: 'relative' }}>
+              <button
+                onClick={async () => {
+                  if (dimsMismatch) {
+                    setAiRatingError("Profile dimensions don't match project dimensions. Re-crystallise first.")
+                    return
+                  }
+                  setAiRatingStarting(true)
+                  setAiRatingError(null)
+                  try {
+                    await api.aiRating.start(projectId!)
+                    refetchAiStatus()
+                  } catch (e: any) {
+                    const msg = e?.message ?? String(e)
+                    if (msg.includes('No crystallised profile')) {
+                      setAiRatingError('Crystallise a profile first before starting AI rating.')
+                    } else {
+                      setAiRatingError(msg)
+                    }
+                  } finally {
+                    setAiRatingStarting(false)
+                  }
+                }}
+                disabled={aiRatingStarting || !hasProfile}
+                style={{
+                  padding: '8px 18px', background: 'none', borderRadius: 6, fontSize: 14,
+                  border: dimsMismatch ? '1px solid #f59e0b' : '1px solid var(--border, #ddd)',
+                  color: dimsMismatch ? '#b45309' : 'inherit',
+                  cursor: hasProfile ? 'pointer' : 'default',
+                }}
+              >
+                {aiRatingStarting ? 'Starting…' : 'Auto-Rate ▶'}
+              </button>
+              <span style={{ position: 'absolute', top: 'calc(100% + 3px)', left: 0, fontSize: 11, whiteSpace: 'nowrap',
+                color: (!hasProfile || dimsMismatch) ? '#b45309' : 'var(--text-muted)' }}>
+                {!hasProfile ? 'build a profile first' : dimsMismatch ? 're-crystallise first' : 'scores chunks in background'}
+              </span>
+            </div>
+          )
+        })()}
 
         {/* Ingest progress */}
         {(ingestRunning || ingestCounts || ingestError) && (

@@ -163,42 +163,84 @@ export default function AdminSettings() {
               key: 'prompt.judge.text' as const,
               label: 'Scoring — text passages',
               help: 'Prompt used when scoring a text chunk against the preference profile.',
-              tokens: ['SCORE_RUBRIC', 'OVERALL_SUMMARY', 'DIM_LINES', 'CONTENT', 'RESPONSE_SCHEMA'],
+              tokens: [
+                { name: 'SCORE_RUBRIC',     description: 'Rendered score-rubric text (from the prompt above)' },
+                { name: 'OVERALL_SUMMARY',  description: 'One-paragraph summary of the user\'s overall preferences' },
+                { name: 'DIM_LINES',        description: 'Per-dimension: name · summary · typical score' },
+                { name: 'CONTENT',          description: 'The full text passage being evaluated' },
+                { name: 'RESPONSE_SCHEMA',  description: 'JSON: {"DimName":{"score":1-5,"explanation":"…"},…,"description":"neutral factual description"}' },
+              ],
               rows: 12,
             },
             {
               key: 'prompt.judge.image' as const,
               label: 'Scoring — images',
               help: 'Prompt used when scoring an image. The image is attached separately; omit {{CONTENT}}.',
-              tokens: ['SCORE_RUBRIC', 'OVERALL_SUMMARY', 'DIM_LINES', 'RESPONSE_SCHEMA'],
+              tokens: [
+                { name: 'SCORE_RUBRIC',     description: 'Rendered score-rubric text (from the prompt above)' },
+                { name: 'OVERALL_SUMMARY',  description: 'One-paragraph summary of the user\'s overall preferences' },
+                { name: 'DIM_LINES',        description: 'Per-dimension: name · summary · typical score' },
+                { name: 'RESPONSE_SCHEMA',  description: 'JSON: {"DimName":{"score":1-5,"explanation":"…"},…,"description":"neutral factual description"}' },
+              ],
               rows: 10,
             },
             {
               key: 'prompt.crystalliser.dimension' as const,
               label: 'Crystalliser — dimension summary',
               help: 'Describes what drives a high vs low score on a single dimension. Called once per dimension during crystallisation.',
-              tokens: ['DOMAIN', 'DIM_NAME', 'DIM_DESCRIPTION', 'EXAMPLES', 'CONTRAST_INSTRUCTION'],
+              tokens: [
+                { name: 'DOMAIN',               description: '"text passages" or "images"' },
+                { name: 'DIM_NAME',              description: 'Name of the dimension being summarised' },
+                { name: 'DIM_DESCRIPTION',       description: 'The dimension\'s configured description' },
+                { name: 'EXAMPLES',             description: 'Up to 5 highest + 5 lowest rated samples in <example score="N.N">…</example> tags, sections separated by ---; images use [Image N] references with the actual image attached' },
+                { name: 'CONTRAST_INSTRUCTION', description: 'Auto-generated: if scores are tight, asks for common properties; if spread, asks to contrast high vs. low' },
+              ],
+              rows: 12,
+            },
+            {
+              key: 'prompt.crystalliser.synthesis' as const,
+              label: 'Crystalliser — multi-pass synthesis',
+              help: 'Merges multiple per-pass dimension analyses into one summary. Only called when crystallisation_passes > 1 and there are enough ratings to fill multiple groups.',
+              tokens: [
+                { name: 'PASS_COUNT',       description: 'Number of passes that were run, e.g. "3"' },
+                { name: 'DIM_NAME',         description: 'Name of the dimension being synthesised' },
+                { name: 'DIM_DESCRIPTION',  description: "The dimension's configured description" },
+                { name: 'ANALYSES_BLOCK',   description: 'Numbered "Analysis 1:\\n[summary]\\n\\nAnalysis 2: …" block, one per pass' },
+              ],
               rows: 12,
             },
             {
               key: 'prompt.crystalliser.overall' as const,
               label: 'Crystalliser — overall profile synthesis',
               help: 'Synthesises all dimension summaries into a single coherent preference profile.',
-              tokens: ['DIM_COUNT', 'DIMENSIONS_LIST'],
+              tokens: [
+                { name: 'DIM_COUNT',       description: 'Number of dimensions, e.g. "4"' },
+                { name: 'DIMENSIONS_LIST', description: 'All dimension summaries, one per paragraph' },
+              ],
               rows: 10,
             },
             {
               key: 'prompt.discoverer.qualities' as const,
               label: 'Discovery — chunk quality description',
               help: 'Describes the 2–3 most characteristic qualities of a content sample that drove the user\'s reaction.',
-              tokens: ['LABEL', 'MEDIUM', 'REASON_BLOCK', 'CONTENT_BLOCK'],
+              tokens: [
+                { name: 'LABEL',         description: '"strongly prefers / prefers / slightly prefers / avoids / …"' },
+                { name: 'MEDIUM',        description: '"text passage" or "image"' },
+                { name: 'REASON_BLOCK',  description: 'User\'s typed reason, e.g. \'The user said: "…"\'. Empty string if none given.' },
+                { name: 'CONTENT_BLOCK', description: 'The full text passage, or empty string for images (image attached separately)' },
+              ],
               rows: 10,
             },
             {
               key: 'prompt.discoverer.dimensions' as const,
               label: 'Discovery — dimension extraction',
               help: 'Analyses liked vs disliked quality descriptions and proposes rating dimensions.',
-              tokens: ['DOMAIN', 'LIKED_BLOCK', 'DISLIKED_BLOCK', 'EXISTING_BLOCK'],
+              tokens: [
+                { name: 'DOMAIN',          description: '"text content" or "images"' },
+                { name: 'LIKED_BLOCK',     description: 'Quality descriptions for liked samples, blank-line separated, sorted strongest-first. Format: [strongly prefers] …' },
+                { name: 'DISLIKED_BLOCK',  description: 'Quality descriptions for disliked samples, blank-line separated, sorted strongest-first. Format: [strongly avoids] …' },
+                { name: 'EXISTING_BLOCK',  description: 'Already-configured dimensions as "  - Name: description" lines, or "(none)" if none defined' },
+              ],
               rows: 16,
             },
           ] as const).map(({ key, label, help, tokens, rows }) => (
@@ -208,7 +250,7 @@ export default function AdminSettings() {
               <PromptEditor
                 value={merged[key] ?? ''}
                 onChange={v => setForm(p => ({ ...p, [key]: v }))}
-                tokens={tokens as unknown as string[]}
+                tokens={tokens as unknown as { name: string; description: string }[]}
                 rows={rows}
               />
             </div>

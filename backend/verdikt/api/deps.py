@@ -317,6 +317,10 @@ def _migrate_user_db(engine: Engine) -> None:
             conn.execute(_text("ALTER TABLE projects ADD COLUMN judge_temperature REAL"))
             conn.commit()
             log.info("migration: added judge_temperature to projects")
+        if "crystallisation_passes" not in _project_cols():
+            conn.execute(_text("ALTER TABLE projects ADD COLUMN crystallisation_passes INTEGER NOT NULL DEFAULT 1"))
+            conn.commit()
+            log.info("migration: added crystallisation_passes to projects")
 
         def _profile_cols() -> set[str]:
             return {row[1] for row in conn.execute(_text("PRAGMA table_info(preference_profiles)"))}

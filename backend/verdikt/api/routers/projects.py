@@ -46,6 +46,7 @@ class ProjectCreate(BaseModel):
     chunk_min_size: int | None = None
     chunk_max_size: int | None = None
     crystallisation_threshold: int | None = None
+    crystallisation_passes: int = 1
     min_profile_confidence: float = 0.9
     llm_model: str | None = None
     embedding_model: str | None = None
@@ -59,6 +60,7 @@ class ProjectUpdate(BaseModel):
     chunk_min_size: int | None = None
     chunk_max_size: int | None = None
     crystallisation_threshold: int | None = None
+    crystallisation_passes: int | None = None
     min_profile_confidence: float | None = None
     llm_model: str | None = None
     embedding_model: str | None = None
@@ -79,6 +81,7 @@ def _project_response(p: Project) -> dict:
         "chunk_min_size": p.chunk_min_size,
         "chunk_max_size": p.chunk_max_size,
         "crystallisation_threshold": p.crystallisation_threshold,
+        "crystallisation_passes": getattr(p, "crystallisation_passes", 1),
         "min_profile_confidence": p.min_profile_confidence,
         "llm_model": p.llm_model,
         "embedding_model": p.embedding_model,
@@ -113,6 +116,7 @@ def create_project(
         chunk_min_size=chunk_min,
         chunk_max_size=chunk_max,
         crystallisation_threshold=threshold,
+        crystallisation_passes=max(1, body.crystallisation_passes),
         min_profile_confidence=body.min_profile_confidence,
         llm_model=body.llm_model,
         embedding_model=body.embedding_model,
@@ -177,6 +181,8 @@ def update_project(
         values["chunk_max_size"] = body.chunk_max_size
     if body.crystallisation_threshold is not None:
         values["crystallisation_threshold"] = body.crystallisation_threshold
+    if body.crystallisation_passes is not None:
+        values["crystallisation_passes"] = max(1, body.crystallisation_passes)
     if body.min_profile_confidence is not None:
         values["min_profile_confidence"] = body.min_profile_confidence
     if body.llm_model is not None:

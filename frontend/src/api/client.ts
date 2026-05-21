@@ -1,5 +1,5 @@
 import type {
-  AIRatingStatus, AppConfig, BatchIngestEvent, BatchIngestStatus, CrystalliseStatus, DiscoveryStatus, IngestResult, ModelCatalogEntry, NextChunkResponse, PipelineResult, PipelineStreamEvent,
+  AIRatingStatus, AppConfig, BatchIngestEvent, BatchIngestStatus, CrystalliseStatus, DiscoveryStatus, IngestResult, LLMCallEvent, ModelCatalogEntry, NextChunkResponse, PipelineResult, PipelineStreamEvent,
   PluginConfig, PluginConfigMap, PluginIngestEvent, PluginInfo, PreferenceProfile, Project, ProjectDefaults, RatedChunksResponse, RatingCounts, Rating, SiteSettings, StorageListing,
   TokenGrant, UpdatePluginEvent, UpdatePluginStatus, UsageSummary, User, WorkChunk, WorkDetail, WritebackResult, WorksListResponse,
 } from './types'
@@ -242,6 +242,8 @@ export const api = {
       req<{ status: string }>('POST', `/projects/${projectId}/ai-rating/stop`, {}),
     status: (projectId: string) =>
       req<AIRatingStatus>('GET', `/projects/${projectId}/ai-rating/status`),
+    deleteUnconfirmed: (projectId: string) =>
+      req<{ deleted: number }>('DELETE', `/projects/${projectId}/ai-rating/unconfirmed`),
   },
   profile: {
     get: (projectId: string) => req<PreferenceProfile>('GET', `/projects/${projectId}/profile`),
@@ -296,5 +298,9 @@ export const api = {
       req<{ id: string; name: string; rating_dimensions: { name: string; description: string; weight: number }[] }>('POST', `/projects/${projectId}/discovery/apply`, body),
     reset: (projectId: string) =>
       req<{ ok: boolean }>('POST', `/projects/${projectId}/discovery/reset`),
+  },
+  llmActivity: {
+    get: () => req<{ events: LLMCallEvent[] }>('GET', '/llm-activity'),
+    clear: () => req<{ ok: boolean }>('DELETE', '/llm-activity'),
   },
 }
