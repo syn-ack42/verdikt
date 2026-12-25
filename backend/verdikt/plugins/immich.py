@@ -2,7 +2,7 @@
 
 Supports three source types:
   album   — all assets in a specific album (by album UUID)
-  search  — assets matching a metadata search query
+  search  — photos matching a natural-language query (Immich smart search)
   all     — all photos in the library (paginated)
 
 Storage modes (thumbnail_size config key):
@@ -45,6 +45,7 @@ class ImmichPlugin(PluginBase):
         self._thumbnail_size = config.get("thumbnail_size", "preview")
         self._sources: list[dict] = config.get("sources") or [{"type": "all", "max_items": _DEFAULT_MAX_ITEMS}]
         self._batch_size: int = int(config.get("batch_size") or _BATCH_SIZE)
+        self._update_method = "PATCH"  # downgraded to PUT for servers without PATCH
 
     # ── PluginBase protocol ────────────────────────────────────────────────────
 
@@ -99,7 +100,7 @@ class ImmichPlugin(PluginBase):
                             "query": {
                                 "type": "string",
                                 "title": "Search query",
-                                "description": "Metadata search query, e.g. a person or place name (for type=search)",
+                                "description": "Describe what to find, e.g. sunset at the beach (for type=search)",
                             },
                             "max_items": {
                                 "type": "integer",
@@ -194,35 +195,27 @@ class ImmichPlugin(PluginBase):
             src_type = source.get("type", "all")
             max_items = int(source.get("max_items") or _DEFAULT_MAX_ITEMS)
 
-            if src_type == "album":
-                # Albums are fetched all at once (no server-side pagination)
-                if page > 1:
-                    source_index += 1
-                    page = 1
-                    continue
-                assets = self._album_assets(source.get("album_id", ""), max_items)
-                items = [i for i in (self._asset_to_item(a, project_id, self._skip(a, existing_hashes)) for a in assets) if i]
-                next_si = source_index + 1
-                return items, ({"source_index": next_si, "page": 1} if next_si < len(self._sources) else None)
-
-            # search / all — paginated
-            max_pages = (max_items + self._batch_size - 1) // self._batch_size
-            if page > max_pages:
+            # The page size must stay constant: Immich derives the offset from
+            # page * size, so a smaller last page would re-read earlier assets.
+            # The surplus is trimmed here instead.
+            remaining = max_items - (page - 1) * self._batch_size
+            if remaining <= 0:
                 source_index += 1
                 page = 1
                 continue
 
-            batch_size = min(self._batch_size, max_items - (page - 1) * self._batch_size)
-            body: dict = {"type": "IMAGE", "page": page, "size": batch_size}
-            if src_type == "search":
-                body["query"] = source.get("query", "")
-
             try:
-                data = self._post("/api/search/metadata", body).json()
+                embedded = self._embedded_album_assets(source) if src_type == "album" and page == 1 else None
+                if embedded is not None:
+                    raw, has_next = embedded[:max_items], False
+                else:
+                    raw, has_next = self._search_page(source, page, self._batch_size)
+                    raw = raw[:remaining]
             except Exception as exc:
-                raise RuntimeError(f"Immich fetch failed (source {source_index}, page {page}): {exc}") from exc
+                raise RuntimeError(
+                    f"Immich fetch failed (source {source_index}, page {page}): {_error_detail(exc)}"
+                ) from exc
 
-            raw = data.get("assets", {}).get("items", [])
             if not raw:
                 # Source exhausted before max_items
                 source_index += 1
@@ -231,12 +224,7 @@ class ImmichPlugin(PluginBase):
 
             items = [i for i in (self._asset_to_item(a, project_id, self._skip(a, existing_hashes)) for a in raw) if i]
 
-            has_next_page = (
-                data.get("assets", {}).get("nextPage") is not None
-                and len(raw) >= batch_size
-                and page < max_pages
-            )
-            if has_next_page:
+            if has_next and remaining > self._batch_size:
                 return items, {"source_index": source_index, "page": page + 1}
             next_si = source_index + 1
             return items, ({"source_index": next_si, "page": 1} if next_si < len(self._sources) else None)
@@ -256,14 +244,7 @@ class ImmichPlugin(PluginBase):
     def fetch(self, project_id: str) -> Iterator[MaterialItem]:
         seen: set[str] = set()
         for source in self._sources:
-            src_type = source.get("type", "all")
-            max_items = int(source.get("max_items") or _DEFAULT_MAX_ITEMS)
-            if src_type == "album":
-                assets = self._album_assets(source.get("album_id", ""), max_items)
-            elif src_type == "search":
-                assets = self._search_assets(source.get("query", ""), max_items)
-            else:
-                assets = self._all_assets(max_items)
+            assets = self._source_assets(source)
 
             for asset in assets:
                 asset_id = asset.get("id", "")
@@ -321,14 +302,7 @@ class ImmichPlugin(PluginBase):
         new_ids: list[str] = []
         seen: set[str] = set()
         for source in self._sources:
-            src_type = source.get("type", "all")
-            max_items = int(source.get("max_items") or _DEFAULT_MAX_ITEMS)
-            if src_type == "album":
-                assets = self._album_assets(source.get("album_id", ""), max_items)
-            elif src_type == "search":
-                assets = self._search_assets(source.get("query", ""), max_items)
-            else:
-                assets = self._all_assets(max_items)
+            assets = self._source_assets(source)
             for asset in assets:
                 asset_id = asset.get("id", "")
                 source_path = f"immich://{asset_id}"
@@ -423,7 +397,7 @@ class ImmichPlugin(PluginBase):
                 continue
 
             try:
-                self._put(f"/api/assets/{asset_id}", payload)
+                self._update_asset(asset_id, payload)
                 updated += 1
             except Exception as exc:
                 errors.append(f"{asset_id}: {exc}")
@@ -451,60 +425,77 @@ class ImmichPlugin(PluginBase):
         resp.raise_for_status()
         return resp
 
-    def _put(self, path: str, body: dict) -> httpx.Response:
-        resp = httpx.put(
-            f"{self._base_url}{path}",
-            headers={**self._headers(), "Content-Type": "application/json"},
-            content=json.dumps(body),
-            timeout=30.0,
-        )
+    def _update_asset(self, asset_id: str, body: dict) -> None:
+        """Update an asset via PATCH (Immich v3+; the only method in v4), else PUT."""
+        def send(method: str) -> httpx.Response:
+            return httpx.request(
+                method,
+                f"{self._base_url}/api/assets/{asset_id}",
+                headers={**self._headers(), "Content-Type": "application/json"},
+                content=json.dumps(body),
+                timeout=30.0,
+            )
+
+        resp = send(self._update_method)
+        if self._update_method == "PATCH" and resp.status_code in (404, 405):
+            resp = send("PUT")
+            if resp.is_success:
+                self._update_method = "PUT"
         resp.raise_for_status()
-        return resp
 
     # ── Asset enumeration ──────────────────────────────────────────────────────
 
-    def _album_assets(self, album_id: str, max_items: int) -> list[dict]:
+    def _embedded_album_assets(self, source: dict) -> list[dict] | None:
+        """Assets embedded in the album response, or None if the server omits them.
+
+        Immich dropped `assets` from the album response in v3. Older servers must keep
+        using it: their search only covers the user's own and partner assets, so it
+        would miss other people's photos in shared albums.
+        """
+        album_id = (source.get("album_id") or "").strip()
         if not album_id:
-            return []
+            raise ValueError("album source has no album ID")
+        return self._get(f"/api/albums/{album_id}").json().get("assets")
+
+    def _search_page(self, source: dict, page: int, size: int) -> tuple[list[dict], bool]:
+        """Fetch one page of a source via the search API. Returns (assets, has_next_page)."""
+        src_type = source.get("type", "all")
+        path = "/api/search/metadata"
+        body: dict = {"type": "IMAGE", "page": page, "size": size}
+        if src_type == "album":
+            body["albumIds"] = [(source.get("album_id") or "").strip()]
+        elif src_type == "search":
+            # Free-text queries only exist on the smart endpoint; /search/metadata
+            # silently ignores `query` and returns the whole library.
+            query = (source.get("query") or "").strip()
+            if not query:
+                raise ValueError("search source has no query")
+            path = "/api/search/smart"
+            body["query"] = query
+        result = self._post(path, body).json().get("assets", {})
+        return result.get("items", []), result.get("nextPage") is not None
+
+    def _source_assets(self, source: dict) -> list[dict]:
+        """All assets of a source, up to its max_items. Raises RuntimeError on failure."""
+        max_items = int(source.get("max_items") or _DEFAULT_MAX_ITEMS)
         try:
-            data = self._get(f"/api/albums/{album_id}").json()
-            return data.get("assets", [])[:max_items]
-        except Exception:
-            log.exception("immich: failed to fetch album %s", album_id)
-            return []
-
-    def _search_assets(self, query: str, max_items: int) -> list[dict]:
-        return self._paginate_search({"type": "IMAGE", "query": query}, max_items)
-
-    def _all_assets(self, max_items: int) -> list[dict]:
-        return self._paginate_search({"type": "IMAGE"}, max_items)
-
-    def _paginate_search(self, body_base: dict, max_items: int) -> list[dict]:
-        assets: list[dict] = []
-        page = 1
-        while len(assets) < max_items:
-            try:
-                data = self._post("/api/search/metadata", {
-                    **body_base,
-                    "page": page,
-                    "size": min(_PAGE_SIZE, max_items - len(assets)),
-                }).json()
-            except Exception:
-                log.exception("immich: search page %d failed", page)
-                break
-            items = data.get("assets", {}).get("items", [])
-            if not items:
-                break
-            assets.extend(items)
-            # Use nextPage (null when no more pages) as primary stop signal.
-            # Fall back to "got fewer items than requested" for older Immich versions
-            # that don't return nextPage. Do NOT rely on `total` — it defaults to 0
-            # when the field is missing, which would break pagination after page 1.
-            next_page = data.get("assets", {}).get("nextPage")
-            if next_page is None or len(items) < _PAGE_SIZE:
-                break
-            page += 1
-        return assets[:max_items]
+            if source.get("type") == "album":
+                embedded = self._embedded_album_assets(source)
+                if embedded is not None:
+                    return embedded[:max_items]
+            assets: list[dict] = []
+            page = 1
+            has_next = True
+            while has_next and len(assets) < max_items:
+                # Constant page size — see ingest_batch.
+                items, has_next = self._search_page(source, page, _PAGE_SIZE)
+                if not items:
+                    break
+                assets.extend(items)
+                page += 1
+            return assets[:max_items]
+        except Exception as exc:
+            raise RuntimeError(f"Immich fetch failed: {_error_detail(exc)}") from exc
 
     # ── Asset → MaterialItem ───────────────────────────────────────────────────
 
@@ -547,6 +538,18 @@ class ImmichPlugin(PluginBase):
                 "file_created_at": asset.get("fileCreatedAt", ""),
             },
         )
+
+
+def _error_detail(exc: Exception) -> str:
+    """Error text for the UI, preferring Immich's own message over httpx's generic one."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        try:
+            message = exc.response.json().get("message")
+        except Exception:
+            message = None
+        if message:
+            return f"HTTP {exc.response.status_code}: {message}"
+    return str(exc)
 
 
 def _merge_description(existing: str, verdikt_desc: str) -> str:
