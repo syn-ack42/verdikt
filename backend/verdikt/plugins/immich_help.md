@@ -12,7 +12,7 @@ Fetches photos from a self-hosted [Immich](https://immich.app) instance and brin
 | Field | Description |
 |---|---|
 | **Immich URL** | Base URL of your Immich instance, e.g. `http://192.168.1.10:2283` |
-| **API Key** | Your Immich API key (read + write access required for writeback) |
+| **API Key** | Your Immich API key (needs `album.read`, `asset.read` and `asset.view`; writeback also needs `asset.update`) |
 | **Image storage** | How much image data to store in Verdikt (see below) |
 | **Sources** | One or more source definitions (album, search query, or all photos) |
 
@@ -29,14 +29,14 @@ Fetches photos from a self-hosted [Immich](https://immich.app) instance and brin
 ## Source types
 
 ### Album
-Fetches all assets from a specific Immich album.
+Fetches the photos in a specific Immich album, up to **Max items**.
 
 Set **Source type** to `album` and provide the album's UUID (find it in the Immich album URL: `.../albums/<uuid>`).
 
 ### Search
-Fetches assets matching an Immich metadata search query.
+Fetches the photos that best match a description, using Immich smart search.
 
-Set **Source type** to `search` and provide a text query. Immich searches across file names, descriptions, and metadata.
+Set **Source type** to `search` and describe what you are looking for, e.g. `sunset at the beach`. Smart search (machine learning) must be enabled in Immich. Results are ranked by similarity, so use **Max items** to keep only the best matches.
 
 ### All photos
 Fetches photos from your entire library, up to **Max items**.

@@ -390,9 +390,8 @@ This avoids fetching all chapters (saves ~70% of HTTP requests for long works) w
 
 ## Branch conventions
 
-- **`main`** — stable, milestone-complete. Only receives merges from `develop` when a milestone ships.
-- **`develop`** — integration branch. All feature work lands here; must stay runnable.
-- **`feature/<milestone>-<name>`** — e.g. `feature/m1-chunker`. Branch off `develop`, merge back with a merge commit (no squash).
+- **`main`** — the only long-lived branch; must stay runnable.
+- **`feature/<name>`** — e.g. `feature/immich-v3-compat`. Branch off `main`, merge back with a merge commit (no squash).
 
 ## AO3 plugin constraint
 
