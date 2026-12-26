@@ -89,18 +89,21 @@ export default function ProfileView() {
   const [showHistory, setShowHistory] = useState(false)
   const [streamTokens, setStreamTokens] = useState<{ prompt: number; completion: number } | null>(null)
   const [streamError, setStreamError] = useState<string | null>(null)
+  const [streamWarnings, setStreamWarnings] = useState<string[]>([])
   const [isStreamRunning, setIsStreamRunning] = useState(false)
 
   const startCrystalliseStream = async () => {
     setIsStreamRunning(true)
     setStreamError(null)
+    setStreamWarnings([])
     setStreamTokens(null)
     try {
       await api.profile.crystalliseStream(projectId!, (e: unknown) => {
-        const ev = e as { type: string; prompt?: number; completion?: number; profile?: PreferenceProfile; message?: string }
+        const ev = e as { type: string; prompt?: number; completion?: number; profile?: PreferenceProfile; message?: string; warnings?: string[] }
         if (ev.type === 'progress') {
           setStreamTokens({ prompt: ev.prompt ?? 0, completion: ev.completion ?? 0 })
         } else if (ev.type === 'done' && ev.profile) {
+          setStreamWarnings(ev.warnings ?? [])
           qc.setQueryData(['profile', projectId], ev.profile)
           qc.invalidateQueries({ queryKey: ['profile', projectId] })
           qc.invalidateQueries({ queryKey: ['profile-versions', projectId] })
@@ -346,6 +349,14 @@ export default function ProfileView() {
         <div style={{ background: 'var(--error-bg)', border: '1px solid var(--error-border)', borderRadius: 6, padding: '10px 14px', marginBottom: 16 }}>
           <strong style={{ color: '#c00', fontSize: 13 }}>Crystallisation failed</strong>
           <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--text-muted)' }}>{streamError}</p>
+        </div>
+      )}
+      {streamWarnings.length > 0 && (
+        <div role="status" style={{ background: 'var(--surface)', border: '1px solid #b45309', borderRadius: 6, padding: '10px 14px', marginBottom: 16 }}>
+          <strong style={{ color: '#b45309', fontSize: 13 }}>Profile built from fewer examples</strong>
+          {streamWarnings.map(w => (
+            <p key={w} style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--text-muted)' }}>{w}</p>
+          ))}
         </div>
       )}
       {importError && (

@@ -247,6 +247,46 @@ def test_crystallise_below_threshold_422(client, project_id, clustered_chunk):
     assert resp.status_code == 422
 
 
+def test_crystallise_uses_context_settings_and_returns_warnings(client, project_id, mem_engine, monkeypatch):
+    import httpx
+
+    from verdikt.api.routers import profile as profile_router
+    from verdikt.core.config import AppConfig
+    from verdikt.core.models import InferenceConfig, Rating
+    from verdikt.storage.sqlite import SQLiteRatingStore
+
+    client.patch(f"/api/projects/{project_id}", json={
+        "crystallisation_threshold": 1,
+        "rating_dimensions": [{"name": "Prose", "description": "d", "weight": 1.0}],
+    })
+    with Session(mem_engine) as s:
+        item = SQLiteMaterialStore(s).save(MaterialItem(
+            project_id=project_id, source_plugin="fake", content="t", domain=Domain.TEXT, content_type="text/plain",
+        ))
+        chunks = [Chunk(project_id=project_id, material_item_id=item.id, content="word " * 700, position=i, size=700) for i in range(10)]
+        SQLiteChunkStore(s).save_many(chunks)
+        for i, c in enumerate(chunks):
+            SQLiteRatingStore(s).save(Rating(project_id=project_id, chunk_id=c.id, material_item_id=item.id, dimension_scores={"Prose": 1 + i % 5}))
+        s.commit()
+
+    config = AppConfig(inference=InferenceConfig(ollama_max_context=6000, ollama_profile_timeout=77))
+    monkeypatch.setattr(profile_router, "get_config", lambda: config)
+    timeouts = set()
+
+    def post(url, json, timeout, **_kwargs):
+        timeouts.add(timeout)
+        request = httpx.Request("POST", url)
+        if len(json["prompt"]) // 4 >= json["options"]["num_ctx"]:
+            return httpx.Response(400, json={"error": "request exceeds the available context size"}, request=request)
+        return httpx.Response(200, json={"response": '{"summary": "S"}'}, request=request)
+
+    monkeypatch.setattr(httpx, "post", post)
+    resp = client.post(f"/api/projects/{project_id}/profile/crystallise")
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["warnings"][0].startswith("Prose: only the 3 highest- and 3 lowest-rated examples")
+    assert timeouts == {77}
+
+
 def test_crystallise_status_not_running(client, project_id):
     resp = client.get(f"/api/projects/{project_id}/profile/crystallise/status")
     assert resp.status_code == 200

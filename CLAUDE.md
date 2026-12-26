@@ -166,6 +166,14 @@ Deps: `pystray>=0.19`, `Pillow>=10`. Entry point: `python -m tray` from `distrib
 
 Per-project setting: `Project.crystallisation_passes` (default 1, persisted in `projects.crystallisation_passes` column via additive migration in `deps.py`). Configurable in `ProjectSettingsDialog` → Advanced section. Admin-customisable prompt key: `prompt.crystalliser.synthesis` (tokens: `PASS_COUNT`, `DIM_NAME`, `DIM_DESCRIPTION`, `ANALYSES_BLOCK`).
 
+## Ollama context size
+
+Ollama's default context can be as small as 4096 tokens, and it cuts longer prompts silently, keeping only the end. Calls whose prompt can grow (crystalliser, dimension discoverer) go through `inference/ollama.py`:
+
+- `generate()` requests the context a prompt needs (`num_ctx`, in 4096 steps, up to `ollama_max_context`) and sends `truncate: false`, so an oversized prompt is refused with an error. It retries once at the maximum, then raises `ContextOverflowError`. Ollama versions without `truncate` for `/api/generate` ignore the flag.
+- `ProfileCrystalliser` answers that error with fewer examples per side (5 → 1) and records it in `warnings`, which the profile page shows after a build.
+- `LLMJudge` sends one chunk per call and does not use it.
+
 ## Token usage & budget
 
 - `token_usage` and `token_grants` tables in `auth.db`; `UserRow` gains `daily_token_grant` (null=unlimited), `token_grant_expiry_days` (default 7)

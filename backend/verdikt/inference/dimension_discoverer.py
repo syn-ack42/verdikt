@@ -7,6 +7,7 @@ from typing import Callable
 import httpx
 
 from verdikt.core.models import Chunk, DiscoveryAnalysisResult, DiscoveryRating, DimensionProposal, Project
+from verdikt.inference import ollama
 from verdikt.inference.prompts import PROMPT_KEYS, load_prompts, render
 from verdikt.inference.resolver import LLMTarget
 from verdikt.llm_activity import bus as _bus
@@ -24,8 +25,18 @@ def _preference_label(preference: float) -> str:
 
 
 class DimensionDiscoverer:
-    def __init__(self, target: LLMTarget, prompts: dict[str, str] | None = None, activity_user_id: str | None = None) -> None:
+    def __init__(
+        self,
+        target: LLMTarget,
+        prompts: dict[str, str] | None = None,
+        activity_user_id: str | None = None,
+        max_context: int = 16384,
+        ollama_timeout: float = 300.0,
+    ) -> None:
         self._target = target
+        self._max_context = max_context
+        self._ollama_timeout = ollama_timeout
+        self._context = 0  # context of the last Ollama call
         self._prompts = prompts or dict(PROMPT_KEYS)
         self._activity_user_id = activity_user_id
 
@@ -163,6 +174,8 @@ class DimensionDiscoverer:
                 analysis_notes=notes,
             ), pt, ct
 
+        except ollama.ContextOverflowError:
+            raise
         except Exception as exc:
             raise RuntimeError(
                 "Analysis failed — LLM could not be reached or returned unparseable output."
@@ -235,24 +248,12 @@ class DimensionDiscoverer:
         return text, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0)
 
     def _call_ollama(self, prompt: str, image_b64: str | None = None) -> tuple[str, int, int]:
-        payload: dict = {"model": self._target.model, "prompt": prompt, "format": "json", "stream": False}
-        if image_b64:
-            payload["images"] = [image_b64]
-
-        headers = {"Authorization": f"Bearer {self._target.api_key}"} if self._target.api_key else {}
         try:
-            response = httpx.post(
-                f"{self._target.base_url}/api/generate",
-                json=payload,
-                headers=headers,
-                timeout=180.0,
+            rdata, self._context = ollama.generate(
+                self._target, prompt, [image_b64] if image_b64 else None,
+                max_context=self._max_context, timeout=self._ollama_timeout, min_context=self._context,
             )
-            response.raise_for_status()
-            rdata = response.json()
-            pt = rdata.get("prompt_eval_count", 0)
-            ct = rdata.get("eval_count", 0)
-            raw = rdata.get("response", "")
-            return raw, pt, ct
+            return rdata.get("response", ""), rdata.get("prompt_eval_count", 0), rdata.get("eval_count", 0)
         except httpx.ConnectError as exc:
             raise RuntimeError(
                 f"Cannot reach Ollama at {self._target.base_url}. "
