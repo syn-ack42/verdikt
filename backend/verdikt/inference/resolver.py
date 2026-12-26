@@ -124,6 +124,22 @@ def resolve_llm_target(project: Project, config: AppConfig, auth_session, user_i
                      api_key=_get_ollama_key(auth_session))
 
 
+def single_image_message(model_id: str) -> str:
+    return (
+        f"Model '{model_id}' accepts only one image per request, but building an image profile compares several. "
+        "Choose another vision model."
+    )
+
+
+def single_image_problem(domain: Domain | str, model_id: str | None, auth_session) -> str | None:
+    """Why the model can't be used for a project of this domain, or None if it can."""
+    if not model_id or Domain(domain) != Domain.IMAGE:
+        return None
+    from verdikt.storage.auth_orm import ModelCatalogRow
+    row = auth_session.get(ModelCatalogRow, model_id)
+    return single_image_message(model_id) if row and row.single_image else None
+
+
 def resolve_llm_model(project: Project, config: AppConfig) -> tuple[str, str]:
     """Return (ollama_base_url, model_name) for LLM calls. Legacy helper; prefer resolve_llm_target."""
     return config.inference.ollama_base_url, (project.llm_model or config.inference.ollama_model)

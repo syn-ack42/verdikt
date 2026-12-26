@@ -36,6 +36,10 @@ def get_model_defaults(
                     defaults[d] = row.id
         elif row.domain in defaults:
             defaults[row.domain] = row.id
+    # Not replaced by another default: that could silently move photos from a local
+    # model to a hosted one. The user has to choose.
+    if any(row.id == defaults["image"] and row.single_image for row in rows):
+        defaults["image"] = None
     return {"llm_by_domain": defaults}
 
 
@@ -46,7 +50,7 @@ def get_domain_availability(
 ) -> dict:
     """Return which domains have at least one enabled LLM model."""
     rows = (
-        session.query(ModelCatalogRow.domain)
+        session.query(ModelCatalogRow.domain, ModelCatalogRow.single_image)
         .filter(
             ModelCatalogRow.type == "llm",
             ModelCatalogRow.enabled == True,  # noqa: E712
@@ -55,11 +59,9 @@ def get_domain_availability(
         .all()
     )
     available_domains: set[str] = set()
-    for (domain,) in rows:
-        if domain == "any":
-            available_domains.update(_LLM_DOMAINS)
-        else:
-            available_domains.add(domain)
+    for domain, single_image in rows:
+        domains = set(_LLM_DOMAINS) if domain == "any" else {domain}
+        available_domains |= domains - {"image"} if single_image else domains
     return {d: d in available_domains for d in _LLM_DOMAINS}
 
 
@@ -119,6 +121,7 @@ def list_enabled_models(
             "input_cost_usd_per_mtok": r.input_cost_usd_per_mtok,
             "output_cost_usd_per_mtok": r.output_cost_usd_per_mtok,
             "privacy": r.privacy,
+            "single_image": r.single_image,
             "enabled": r.enabled,
         }
         if personal:

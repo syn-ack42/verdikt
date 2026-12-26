@@ -21,7 +21,7 @@ from verdikt.core.user_models import AuthenticatedUser
 from verdikt.core.models import DimensionProfile, PreferenceProfile
 from verdikt.inference.crystalliser import ProfileCrystalliser
 from verdikt.inference.prompts import load_prompts
-from verdikt.inference.resolver import resolve_llm_target
+from verdikt.inference.resolver import resolve_llm_target, single_image_problem
 from verdikt.storage.sqlite import (
     SQLiteChunkStore, SQLiteProfileStore, SQLiteProjectStore, SQLiteRatingStore,
 )
@@ -120,6 +120,8 @@ def crystallise_profile(
 
     config = get_config()
     target = resolve_llm_target(proj, config, auth_session, user_id=user.id)
+    if problem := single_image_problem(proj.domain, target.model, auth_session):
+        raise HTTPException(status_code=422, detail=problem)
     crystalliser = ProfileCrystalliser(
         target, prompts=load_prompts(auth_session), activity_user_id=user.id,
         max_context=config.inference.ollama_max_context, ollama_timeout=config.inference.ollama_profile_timeout,
@@ -197,6 +199,8 @@ async def crystallise_stream(
 
     config = get_config()
     target = resolve_llm_target(proj, config, auth_session, user_id=user.id)
+    if problem := single_image_problem(proj.domain, target.model, auth_session):
+        raise HTTPException(status_code=422, detail=problem)
     crystalliser = ProfileCrystalliser(
         target, prompts=load_prompts(auth_session), activity_user_id=user.id,
         max_context=config.inference.ollama_max_context, ollama_timeout=config.inference.ollama_profile_timeout,

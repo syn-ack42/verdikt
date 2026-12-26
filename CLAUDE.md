@@ -150,6 +150,7 @@ Deps: `pystray>=0.19`, `Pillow>=10`. Entry point: `python -m tray` from `distrib
 ### Model catalog
 - `auth.db` `model_catalog` table: `ModelCatalogRow` in `backend/verdikt/storage/auth_orm.py`
 - Admin syncs from Ollama via `POST /api/admin/models/sync`; auto-detects type (embedding vs LLM) and domain (text/image/any) from model name and families/capabilities
+- `single_image: bool` per row — accepts only one image per request (Ollama architecture `mllama`, e.g. `llama3.2-vision`), so it can't build image profiles. Detected on Ollama sync, editable by admins. Such models can't be chosen for image projects, don't count as image default or towards image availability, and profile building refuses them. Rating (one image per call) still works in projects that already use one. A flagged image default is *not* replaced by another default, because that could move photos to a hosted model unnoticed.
 - `is_default: bool` per row; at most one default per type+domain; "any"-domain conflicts are cleared on set
 - `GET /api/models/defaults` → `{llm_by_domain: {text: model_id|null, image: model_id|null}}`
 - `GET /api/models/domain-availability` → `{text: bool, image: bool}` — domains with no enabled LLM are disabled in project create

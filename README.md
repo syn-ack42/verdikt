@@ -137,7 +137,7 @@ Verdikt supports two content domains. The domain is set when a project is create
 ### Image
 
 - **Embedding**: OpenAI CLIP (`openai/clip-vit-base-patch32`, downloaded from HuggingFace on first use); not configurable per-project
-- **LLM**: must be a vision-capable model (e.g. `llava:7b`, `llama3.2-vision`); set the default for the image domain in Admin › Models
+- **LLM**: must be a vision-capable model (e.g. `llava:7b`, `minicpm-v`) that accepts several images per request. `llama3.2-vision` accepts only one, so it is flagged and can't be chosen for image projects; set the default for the image domain in Admin › Models
 - **Chunking**: one image = one chunk; chunk size settings do not apply
 - **Supported formats**: `.jpg`, `.jpeg`, `.png`, `.webp`, `.gif`, `.bmp`, `.tiff`
 

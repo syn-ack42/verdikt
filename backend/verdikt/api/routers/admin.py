@@ -11,6 +11,7 @@ from pydantic import BaseModel, EmailStr
 from sqlalchemy.orm import Session
 
 from verdikt.api.deps import get_auth_session, get_config, require_admin
+from verdikt.inference.resolver import single_image_message
 from verdikt.core.user_models import AuthenticatedUser
 from verdikt.storage.auth_orm import ModelCatalogRow, SiteSettingsRow, TokenGrantRow, TokenUsageRow, UserRow
 
@@ -332,6 +333,7 @@ def _model_dict(m: ModelCatalogRow) -> dict:
         "input_cost_usd_per_mtok": m.input_cost_usd_per_mtok,
         "output_cost_usd_per_mtok": m.output_cost_usd_per_mtok,
         "privacy": m.privacy,
+        "single_image": m.single_image,
         "synced_at": m.synced_at.isoformat() if m.synced_at else None,
     }
 
@@ -376,6 +378,9 @@ def sync_models(
         if "clip" in families:
             has_vision = True
 
+        # Ollama refuses more than one image per request for this architecture
+        single_image = "mllama" in families
+
         name_lower = name.lower()
         if "embed" in name_lower:
             auto_type, auto_domain = "embedding", "text"
@@ -392,13 +397,15 @@ def sync_models(
                 parameter_size=getattr(details, "parameter_size", None) if details else None,
                 context_length=context_length, size_bytes=model.size,
                 quantization=getattr(details, "quantization_level", None) if details else None,
-                synced_at=now,
+                single_image=single_image, synced_at=now,
             ))
         else:
             existing.parameter_size = getattr(details, "parameter_size", None) if details else None
             existing.context_length = context_length
             existing.size_bytes = model.size
             existing.quantization = getattr(details, "quantization_level", None) if details else None
+            if single_image:  # never cleared here: an admin may have set it by hand
+                existing.single_image = True
             existing.synced_at = now
 
     session.commit()
@@ -455,6 +462,7 @@ class ModelUpdate(BaseModel):
     domain: str | None = None
     display_name: str | None = None
     description: str | None = None
+    single_image: bool | None = None
 
 
 @router.patch("/models/{model_id:path}")
@@ -479,9 +487,13 @@ def update_model(
         row.display_name = body.display_name
     if body.description is not None:
         row.description = body.description
+    if body.single_image is not None:
+        row.single_image = body.single_image
     if body.is_default is not None:
         if body.is_default:
             effective_domain = body.domain or row.domain
+            if effective_domain == "image" and row.single_image:
+                raise HTTPException(status_code=422, detail=single_image_message(row.id))
             effective_type = body.type or row.type
             overlapping = [effective_domain, "any"] if effective_domain != "any" else ["any"]
             session.query(ModelCatalogRow).filter(
