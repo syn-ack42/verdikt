@@ -93,6 +93,8 @@ The repo ships a production-ready multi-stage `Dockerfile` and `docker-compose.y
 
 **Ollama:** expected on the host; `docker-compose.yml` sets `host.docker.internal:11434` with `extra_hosts: host.docker.internal:host-gateway` for Linux compatibility.
 
+**Updating the server:** `./update.sh` pulls `main`, builds the image, stops the app, copies `_data` to `../verdikt-backups/_data-<stamp>`, starts the new version and waits for its health check. Only then are older backups and `rollback-<stamp>` images made by the script removed. The backup from just before the deploy stays, so a direct rollback is possible; the script prints the commands. After a failed deploy nothing is removed, and the last good state is kept until a deploy succeeds and through that deploy.
+
 ## Desktop distribution
 
 `distribution/` is an isolated subdirectory (never imported by core) that ships three Docker Compose variants, a tkinter setup wizard, a pystray system-tray launcher, and platform installer scripts.

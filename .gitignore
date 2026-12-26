@@ -21,6 +21,7 @@ htmlcov/
 
 # Docker bind-mount data directory
 _data/
+_data.broken-*/
 
 # Project data (never commit user content or preference data)
 *.db
