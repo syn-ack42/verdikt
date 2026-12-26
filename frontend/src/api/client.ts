@@ -161,6 +161,8 @@ export const api = {
       req<WorkChunk[]>('GET', `/projects/${projectId}/works/${encodeURIComponent(ref)}/chunks`),
     delete: (projectId: string, ref: string) =>
       req<void>('DELETE', `/projects/${projectId}/works/${encodeURIComponent(ref)}`),
+    bulkDelete: (projectId: string, ids: string[]) =>
+      req<{ deleted: number }>('POST', `/projects/${projectId}/works/bulk-delete`, { ids }),
     getPluginConfig: (projectId: string) =>
       req<PluginConfigMap>('GET', `/projects/${projectId}/works/plugin-config`),
     savePluginConfig: (projectId: string, pluginName: string, config: Record<string, unknown>) =>

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, Fragment } from 'react'
+import { useState, useEffect, useRef, Fragment, type MouseEvent as ReactMouseEvent } from 'react'
 import { useParams, Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
@@ -77,6 +77,11 @@ function PipelineProgress({ phases, error }: { phases: PhaseProgress[]; error?: 
   )
 }
 
+/** The surrounding row handles mouse clicks; keyboard toggling arrives as a click too and bubbles up. */
+function WorkCheckbox({ checked, label }: { checked: boolean; label: string }) {
+  return <input type="checkbox" checked={checked} readOnly aria-label={`Select ${label}`} style={{ margin: '0 6px 0 0', verticalAlign: 'middle', cursor: 'pointer' }} />
+}
+
 export default function ProjectDashboard() {
   const { projectId } = useParams<{ projectId: string }>()!
   const navigate = useNavigate()
@@ -132,6 +137,11 @@ export default function ProjectDashboard() {
     return next
   })
 
+  // Multi-select state (material item IDs; kept across pages and searches)
+  const [selecting, setSelecting] = useState(false)
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
+  const lastClickedRef = useRef<string | null>(null)
+
   // AI rating state
   const [aiRatingStarting, setAiRatingStarting] = useState(false)
   const [aiRatingStopping, setAiRatingStopping] = useState(false)
@@ -150,6 +160,12 @@ export default function ProjectDashboard() {
   })
   const works = worksData?.items ?? []
   const worksTotal = worksData?.total ?? 0
+
+  // Deleting can leave us on a page that no longer exists
+  useEffect(() => {
+    const lastPage = Math.max(0, Math.ceil(worksTotal / WORKS_PAGE_SIZE) - 1)
+    if (worksData && !worksFetching && worksPage > lastPage) setWorksPage(lastPage)
+  }, [worksData, worksFetching, worksTotal, worksPage])
 
   const { data: aiRatingStatus, refetch: refetchAiStatus } = useQuery({
     queryKey: ['ai-rating-status', projectId],
@@ -187,13 +203,67 @@ export default function ProjectDashboard() {
     refetchInterval: (query) => query.state.data?.analysis?.running ? 2000 : false,
   })
 
+  const onWorksDeleted = () => {
+    for (const key of ['works', 'rating-counts', 'discovery-status', 'ai-rating-status']) {
+      qc.invalidateQueries({ queryKey: [key, projectId] })
+    }
+    // Keyed by work number, which is reused once the highest-numbered work is deleted
+    qc.removeQueries({ queryKey: ['work-detail', projectId] })
+    qc.removeQueries({ queryKey: ['work-chunks', projectId] })
+  }
+
   const removeWork = useMutation({
     mutationFn: (ref: string) => api.works.delete(projectId!, ref),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['works', projectId] })
-      qc.invalidateQueries({ queryKey: ['rating-counts', projectId] })
-    },
+    onSuccess: onWorksDeleted,
   })
+
+  const stopSelecting = () => {
+    setSelecting(false)
+    setSelectedIds(new Set())
+    lastClickedRef.current = null
+  }
+
+  const bulkDelete = useMutation({
+    mutationFn: (ids: string[]) => api.works.bulkDelete(projectId!, ids),
+    onSuccess: () => { stopSelecting(); onWorksDeleted() },
+  })
+
+  /** Toggle one work, or with shift the whole range since the last click. */
+  const toggleSelected = (id: string, range: boolean) => {
+    const ids = works.map(w => w.id)
+    const from = range && lastClickedRef.current ? ids.indexOf(lastClickedRef.current) : -1
+    const to = ids.indexOf(id)
+    const affected = from >= 0 ? ids.slice(Math.min(from, to), Math.max(from, to) + 1) : [id]
+    const select = !selectedIds.has(id)
+    setSelectedIds(prev => {
+      const next = new Set(prev)
+      for (const i of affected) {
+        if (select) next.add(i)
+        else next.delete(i)
+      }
+      return next
+    })
+    lastClickedRef.current = id
+  }
+
+  const allOnPageSelected = works.length > 0 && works.every(w => selectedIds.has(w.id))
+  const togglePage = () => setSelectedIds(prev => {
+    const next = new Set(prev)
+    for (const w of works) {
+      if (allOnPageSelected) next.delete(w.id)
+      else next.add(w.id)
+    }
+    return next
+  })
+  const selectedElsewhere = selectedIds.size - works.filter(w => selectedIds.has(w.id)).length
+
+  const confirmBulkDelete = () => {
+    const n = selectedIds.size
+    const hidden = selectedElsewhere > 0 ? `\n\n${selectedElsewhere} of them ${selectedElsewhere === 1 ? 'is' : 'are'} not shown on this page.` : ''
+    if (confirm(`Delete ${n} work${n === 1 ? '' : 's'}? Associated chunks and ratings will also be deleted. This cannot be undone.${hidden}\n\nThe originals at the source are kept, so using Ingest or Update on the same source can bring them back.`)) {
+      bulkDelete.mutate([...selectedIds])
+    }
+  }
 
 
   // Check server for background update status; only poll while a job is actually running
@@ -204,6 +274,7 @@ export default function ProjectDashboard() {
     enabled: !!projectId,
   })
   const serverRunning = updateStatus?.running ?? false
+  const worksBusy = ingestRunning || batchRunning || pipelineRunning || updateRunning || serverRunning || (aiRatingStatus?.running ?? false)
 
   const { data: batchStatus, refetch: refetchBatchStatus } = useQuery({
     queryKey: ['batch-ingest-status', projectId],
@@ -891,9 +962,40 @@ export default function ProjectDashboard() {
             >
               {sortDir === 'asc' ? '▴ Asc' : '▾ Desc'}
             </button>
+            {(works.length > 0 || selecting) && (
+              <button
+                onClick={() => { bulkDelete.reset(); if (selecting) stopSelecting(); else setSelecting(true) }}
+                disabled={bulkDelete.isPending}
+                style={{ fontSize: 12, padding: '3px 8px', borderRadius: 4, border: '1px solid var(--border)', background: 'none', color: 'var(--text)', cursor: 'pointer' }}
+              >
+                {selecting ? 'Cancel' : 'Select'}
+              </button>
+            )}
           </div>
         </div>
       </div>
+
+      {selecting && (
+        <div style={{ position: 'sticky', top: 0, zIndex: 5, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', padding: '8px 10px', marginBottom: 6, border: '1px solid var(--border)', borderRadius: 6, background: 'var(--modal-bg)', fontSize: 13 }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+            <input type="checkbox" checked={allOnPageSelected} onChange={togglePage} disabled={bulkDelete.isPending} />
+            All on this page
+          </label>
+          <span style={{ color: 'var(--text-muted)' }}>
+            {selectedIds.size} selected{selectedElsewhere > 0 && ` (${selectedElsewhere} not shown)`}
+          </span>
+          <button
+            onClick={confirmBulkDelete}
+            disabled={selectedIds.size === 0 || bulkDelete.isPending || worksBusy}
+            title={worksBusy ? 'Wait until ingest, processing or AI rating has finished' : undefined}
+            style={{ marginLeft: 'auto', background: 'none', border: '1px solid #c00', color: '#c00', borderRadius: 4, padding: '4px 12px', fontSize: 13, cursor: 'pointer', opacity: selectedIds.size === 0 || bulkDelete.isPending || worksBusy ? 0.5 : 1 }}
+          >
+            {bulkDelete.isPending ? 'Deleting…' : 'Delete selected'}
+          </button>
+          {worksBusy && <span style={{ width: '100%', fontSize: 12, color: 'var(--text-muted)' }}>Deleting is available once ingest, processing or AI rating has finished.</span>}
+          {bulkDelete.isError && <span style={{ width: '100%', color: '#c00' }}>Delete failed: {bulkDelete.error.message}</span>}
+        </div>
+      )}
 
       {phaseProgress.length > 0 && (
         <PipelineProgress
@@ -913,7 +1015,11 @@ export default function ProjectDashboard() {
           {works.map(w => {
             const hasRatings = w.overall_avg != null
             const openChunks = () => setRatedChunksFilter({ workSeq: w.project_seq ?? undefined, title: w.work_title ?? undefined })
-            const openDetail = () => setDetailWorkRef(w.project_seq ?? w.id)
+            const isSelected = selecting && selectedIds.has(w.id)
+            const openDetail = (e: ReactMouseEvent) => {
+              if (selecting) toggleSelected(w.id, e.shiftKey)
+              else setDetailWorkRef(w.project_seq ?? w.id)
+            }
             const ratingParts = [
               (w.human_rated ?? 0) > 0 ? `Human ${w.human_rated}` : null,
               (w.ai_rated ?? 0) > 0 ? `AI ${w.ai_rated}` : null,
@@ -922,10 +1028,11 @@ export default function ProjectDashboard() {
               <div
                 key={w.id}
                 onClick={openDetail}
-                style={{ border: '1px solid var(--border)', borderRadius: 8, padding: '12px 14px', cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}
+                style={{ border: `1px solid ${isSelected ? '#6b7de0' : 'var(--border)'}`, borderRadius: 8, padding: '12px 14px', cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}
                 onMouseEnter={e => (e.currentTarget.style.background = 'var(--hover, rgba(128,128,128,0.06))')}
                 onMouseLeave={e => (e.currentTarget.style.background = '')}
               >
+                {selecting && <WorkCheckbox checked={isSelected} label={w.work_title ?? `#${w.project_seq}`} />}
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
                     <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>#{w.project_seq}</span>
@@ -986,7 +1093,7 @@ export default function ProjectDashboard() {
         <div style={{ overflowX: 'auto' }}>
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13, marginTop: 4, tableLayout: 'fixed' }}>
             <colgroup>
-              <col style={{ width: 36 }} />
+              <col style={{ width: selecting ? 64 : 36 }} />
               <col />
               {project.rating_dimensions.map(d => <col key={d.name} style={{ width: 52 }} />)}
               <col style={{ width: 60 }} />
@@ -1031,18 +1138,23 @@ export default function ProjectDashboard() {
               {works.map(w => {
                 const hasRatings = w.overall_avg != null
                 const openChunks = () => setRatedChunksFilter({ workSeq: w.project_seq ?? undefined, title: w.work_title ?? undefined })
-                const openDetail = () => setDetailWorkRef(w.project_seq ?? w.id)
+                const isSelected = selecting && selectedIds.has(w.id)
+            const openDetail = (e: ReactMouseEvent) => {
+              if (selecting) toggleSelected(w.id, e.shiftKey)
+              else setDetailWorkRef(w.project_seq ?? w.id)
+            }
                 const ratingParts = [
                   (w.human_rated ?? 0) > 0 ? `Human ${w.human_rated}` : null,
                   (w.ai_rated ?? 0) > 0 ? `AI ${w.ai_rated}` : null,
                 ].filter(Boolean)
                 return (
                   <Fragment key={w.id}>
-                  <tr style={{ borderBottom: w.first_description ? 'none' : '1px solid var(--border)', verticalAlign: 'top' }}>
+                  <tr style={{ borderBottom: w.first_description ? 'none' : '1px solid var(--border)', verticalAlign: 'top', background: isSelected ? 'var(--hover)' : undefined, userSelect: selecting ? 'none' : undefined }}>
                     <td
                       onClick={openDetail}
                       style={{ padding: '8px 4px', color: 'var(--text-muted)', fontSize: 12, whiteSpace: 'nowrap', cursor: 'pointer' }}
                     >
+                      {selecting && <WorkCheckbox checked={isSelected} label={w.work_title ?? `#${w.project_seq}`} />}
                       #{w.project_seq}
                     </td>
                     <td

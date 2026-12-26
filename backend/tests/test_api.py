@@ -387,6 +387,85 @@ def test_delete_work_removes_ratings(client, project_id, work_with_rating):
     assert not any(r["id"] == rating.id for r in resp.json())
 
 
+def _add_work(mem_engine, project_id: str, name: str) -> str:
+    """Insert a work with one chunk, a rating and a discovery rating. Returns its ID."""
+    from verdikt.core.models import DiscoveryRating, Rating
+    from verdikt.storage.sqlite import SQLiteDiscoveryRatingStore, SQLiteRatingStore
+
+    with Session(mem_engine) as s:
+        item = SQLiteMaterialStore(s).save(MaterialItem(
+            project_id=project_id, source_plugin="filedrop", source_path=f"/{name}",
+            work_title=name, content="Text.", domain=Domain.TEXT, content_type="text/plain",
+        ))
+        chunk = Chunk(project_id=project_id, material_item_id=item.id, content="Text.", position=0, size=1)
+        SQLiteChunkStore(s).save_many([chunk])
+        ids = {"project_id": project_id, "chunk_id": chunk.id, "material_item_id": item.id}
+        SQLiteRatingStore(s).save(Rating(**ids, dimension_scores={"Prose": 4.0}))
+        SQLiteDiscoveryRatingStore(s).save(DiscoveryRating(**ids, preference=1.0))
+        s.commit()
+        return item.id
+
+
+def _rows_per_table(mem_engine) -> dict[str, int]:
+    from verdikt.storage.orm import ChunkRow, DiscoveryRatingRow, MaterialItemRow, RatingRow
+
+    with Session(mem_engine) as s:
+        return {t.__tablename__: s.query(t).count() for t in (MaterialItemRow, ChunkRow, RatingRow, DiscoveryRatingRow)}
+
+
+def test_bulk_delete_removes_only_selected_works(client, project_id, mem_engine):
+    a, b, keep = (_add_work(mem_engine, project_id, n) for n in ("a", "b", "keep"))
+    resp = client.post(f"/api/projects/{project_id}/works/bulk-delete", json={"ids": [a, b, a, "unknown"]})
+    assert resp.status_code == 200
+    assert resp.json() == {"deleted": 2}
+    assert [w["id"] for w in client.get(f"/api/projects/{project_id}/works").json()["items"]] == [keep]
+    assert set(_rows_per_table(mem_engine).values()) == {1}
+
+
+def test_bulk_delete_removes_embeddings(client, project_id, mem_engine, monkeypatch):
+    from verdikt.api.routers import works
+
+    deleted: list[str] = []
+
+    class FakeVectorStore:
+        def __init__(self, _client, collection):
+            assert collection == f"project_{project_id}"
+
+        def delete_items(self, ids):
+            deleted.extend(ids)
+
+    monkeypatch.setattr(works, "ChromaVectorStore", FakeVectorStore)
+    a = _add_work(mem_engine, project_id, "a")
+    with Session(mem_engine) as s:
+        chunk_ids = [c.id for c in SQLiteChunkStore(s).list_by_material(a)]
+    client.post(f"/api/projects/{project_id}/works/bulk-delete", json={"ids": [a]})
+    assert deleted == chunk_ids
+
+
+def test_bulk_delete_ignores_other_projects(client, project_id, mem_engine):
+    other = client.post("/api/projects", json={"name": "Other", "domain": "text"}).json()["id"]
+    foreign = _add_work(mem_engine, other, "foreign")
+    resp = client.post(f"/api/projects/{project_id}/works/bulk-delete", json={"ids": [foreign]})
+    assert resp.json() == {"deleted": 0}
+    assert set(_rows_per_table(mem_engine).values()) == {1}
+
+
+def test_bulk_delete_rejects_empty_selection(client, project_id):
+    resp = client.post(f"/api/projects/{project_id}/works/bulk-delete", json={"ids": []})
+    assert resp.status_code == 422
+
+
+def test_bulk_delete_unknown_project(client):
+    resp = client.post("/api/projects/nonexistent/works/bulk-delete", json={"ids": ["x"]})
+    assert resp.status_code == 404
+
+
+def test_delete_work_removes_discovery_ratings(client, project_id, mem_engine):
+    _add_work(mem_engine, project_id, "a")
+    assert client.delete(f"/api/projects/{project_id}/works/1").status_code == 204
+    assert set(_rows_per_table(mem_engine).values()) == {0}
+
+
 # ── Plugin API ────────────────────────────────────────────────────────────────
 
 def test_list_plugins(client):

@@ -82,7 +82,7 @@ def _friendly_error(exc: Exception, source: str) -> str:
 
 
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from verdikt.api.deps import get_cached_chroma_client, get_config, get_current_user, get_session, get_storage
@@ -93,7 +93,7 @@ from verdikt.plugins.storage import StoragePlugin
 from verdikt.plugins.registry import get_plugin
 from verdikt.storage.chroma import ChromaVectorStore
 from verdikt.storage.files import StorageBackend
-from verdikt.storage.sqlite import SQLiteChunkStore, SQLiteMaterialStore, SQLitePluginConfigStore, SQLiteProjectStore, SQLiteRatingStore
+from verdikt.storage.sqlite import SQLiteChunkStore, SQLiteDiscoveryRatingStore, SQLiteMaterialStore, SQLitePluginConfigStore, SQLiteProjectStore, SQLiteRatingStore
 
 router = APIRouter(prefix="/api/projects/{project_id}/works", tags=["works"])
 
@@ -894,6 +894,50 @@ def get_work_chunks(
     return result
 
 
+def _delete_items(session: Session, user_id: str, project_id: str, item_ids: list[str]) -> None:
+    """Delete works with their chunks, embeddings and ratings. Commits once at the end."""
+    from verdikt.storage.orm import ChunkRow
+
+    vector_store = ChromaVectorStore(get_cached_chroma_client(user_id), f"project_{project_id}")
+    mat_store = SQLiteMaterialStore(session)
+    chunk_store = SQLiteChunkStore(session)
+    rating_store = SQLiteRatingStore(session)
+    discovery_store = SQLiteDiscoveryRatingStore(session)
+    for item_id in item_ids:
+        # IDs only: loading whole chunks would pull every image into memory
+        chunk_ids = [cid for (cid,) in session.query(ChunkRow.id).filter(ChunkRow.material_item_id == item_id)]
+        vector_store.delete_items(chunk_ids)
+        rating_store.delete_by_material(item_id)
+        discovery_store.delete_by_material(item_id)
+        chunk_store.delete_by_material(item_id)
+        mat_store.delete(item_id)
+    session.commit()
+
+
+class BulkDeleteRequest(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=5000)
+
+
+@router.post("/bulk-delete")
+def bulk_delete_works(
+    project_id: str,
+    body: BulkDeleteRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+    session: Session = Depends(get_session),
+) -> dict:
+    """Delete several works by ID. IDs that are not in this project are ignored."""
+    from verdikt.storage.orm import MaterialItemRow
+
+    proj = _get_project_or_404(project_id, session)
+    in_project = {
+        mid for (mid,) in session.query(MaterialItemRow.id).filter(MaterialItemRow.project_id == proj.id)
+    }
+    item_ids = [i for i in dict.fromkeys(body.ids) if i in in_project]
+    if item_ids:
+        _delete_items(session, user.id, proj.id, item_ids)
+    return {"deleted": len(item_ids)}
+
+
 @router.delete("/{work_ref}", status_code=204)
 def delete_work(
     project_id: str,
@@ -903,7 +947,6 @@ def delete_work(
 ) -> None:
     proj = _get_project_or_404(project_id, session)
     mat_store = SQLiteMaterialStore(session)
-    chunk_store = SQLiteChunkStore(session)
 
     if work_ref.isdigit():
         item = mat_store.get_by_seq(proj.id, int(work_ref))
@@ -912,11 +955,4 @@ def delete_work(
     if item is None:
         raise HTTPException(status_code=404, detail="Work not found")
 
-    chroma = get_cached_chroma_client(user.id)
-    vector_store = ChromaVectorStore(chroma, f"project_{proj.id}")
-    chunks = chunk_store.list_by_material(item.id)
-    vector_store.delete_items([c.id for c in chunks])
-    SQLiteRatingStore(session).delete_by_material(item.id)
-    chunk_store.delete_by_material(item.id)
-    mat_store.delete(item.id)
-    session.commit()
+    _delete_items(session, user.id, proj.id, [item.id])

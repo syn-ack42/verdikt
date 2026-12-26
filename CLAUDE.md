@@ -350,6 +350,12 @@ The LLM judge (`inference/judge.py`) emits a 4th return value: a neutral factual
 
 In the work detail modal, each chunk block is collapsible: clicking the header (`▸`/`▾` toggle) hides the content area. The description remains visible below the header even when collapsed.
 
+## Deleting works
+
+- `DELETE /api/projects/{id}/works/{ref}` (single) and `POST /api/projects/{id}/works/bulk-delete` (`{ids: [...]}` → `{deleted: N}`; IDs outside the project are ignored) share `_delete_items()` in `works.py`, which also removes chunks, embeddings, ratings and discovery ratings.
+- Bulk delete takes material item IDs, not `project_seq`: the highest sequence number is reused after deletion.
+- The source is untouched, so a later ingest or update re-adds deleted works.
+
 ## Per-chunk AI rating
 
 - `POST /api/projects/{id}/ai-rating/rate-chunk` — explicit user-triggered AI rating of a single chunk. Unlike `/preview`, has no `already_rated` guard: calling it on an already-rated chunk deletes the existing AI rating and saves a fresh one. Returns `{ai_rating_id, dimension_scores, explanations}`. Budgeted via `check_token_budget`.

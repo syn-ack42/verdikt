@@ -908,6 +908,12 @@ class SQLiteDiscoveryRatingStore:
         )
         self._s.flush()
 
+    def delete_by_material(self, material_item_id: str) -> None:
+        self._s.execute(
+            sql_delete(DiscoveryRatingRow).where(DiscoveryRatingRow.material_item_id == material_item_id)
+        )
+        self._s.flush()
+
     @staticmethod
     def _from_row(r: DiscoveryRatingRow) -> DiscoveryRating:
         return DiscoveryRating(
