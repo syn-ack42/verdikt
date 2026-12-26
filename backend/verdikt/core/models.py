@@ -123,6 +123,10 @@ class InferenceConfig(BaseModel):
     ollama_model: str = "llama3.1:8b"
     ollama_base_url: str = "http://localhost:11434"
     ollama_timeout: float = 300.0  # seconds; vision models on CPU can be very slow
+    # Profile building sends many examples at once, so it needs more time and context.
+    ollama_profile_timeout: float = 900.0
+    # Largest context (tokens) to request from Ollama; only what a prompt needs is requested.
+    ollama_max_context: int = Field(default=16384, ge=2048)
     embedding_model: str = "all-MiniLM-L6-v2"    # default text embedder (sentence-transformers)
     clip_model: str = "openai/clip-vit-base-patch32"  # default image embedder (CLIP via transformers)
     # Temperature for LLMJudge scoring calls. Set via VERDIKT_INFERENCE__JUDGE_TEMPERATURE.

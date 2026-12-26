@@ -120,7 +120,10 @@ def crystallise_profile(
 
     config = get_config()
     target = resolve_llm_target(proj, config, auth_session, user_id=user.id)
-    crystalliser = ProfileCrystalliser(target, prompts=load_prompts(auth_session), activity_user_id=user.id)
+    crystalliser = ProfileCrystalliser(
+        target, prompts=load_prompts(auth_session), activity_user_id=user.id,
+        max_context=config.inference.ollama_max_context, ollama_timeout=config.inference.ollama_profile_timeout,
+    )
     _crystallise_status[project_id] = {"running": True, "tokens_prompt": 0, "tokens_completion": 0}
     log.info("crystallise: starting for project %s (user=%s, model=%s, ratings=%d)",
              project_id, user.id, target.model, len(non_skipped))
@@ -160,7 +163,7 @@ def crystallise_profile(
     record_usage(user.id, project_id, target.model, "crystallise", prompt_tokens, completion_tokens, auth_session)
     profile_store.save(profile)
     session.commit()
-    return _profile_response(profile)
+    return {**_profile_response(profile), "warnings": crystalliser.warnings}
 
 
 @router.post("/crystallise/stream")
@@ -194,7 +197,10 @@ async def crystallise_stream(
 
     config = get_config()
     target = resolve_llm_target(proj, config, auth_session, user_id=user.id)
-    crystalliser = ProfileCrystalliser(target, prompts=load_prompts(auth_session), activity_user_id=user.id)
+    crystalliser = ProfileCrystalliser(
+        target, prompts=load_prompts(auth_session), activity_user_id=user.id,
+        max_context=config.inference.ollama_max_context, ollama_timeout=config.inference.ollama_profile_timeout,
+    )
 
     _user = user
     _user_id = user.id
@@ -251,6 +257,7 @@ async def crystallise_stream(
                     "profile": _profile_response(profile),
                     "prompt_tokens": pt,
                     "completion_tokens": ct,
+                    "warnings": crystalliser.warnings,
                 })
             except Exception as exc:
                 import httpx as _httpx

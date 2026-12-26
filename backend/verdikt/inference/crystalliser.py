@@ -12,7 +12,8 @@ import httpx
 
 log = logging.getLogger(__name__)
 
-from verdikt.core.models import Chunk, DimensionProfile, PreferenceProfile, Project, Rating
+from verdikt.core.models import Chunk, DimensionProfile, PreferenceProfile, Project, Rating, RatingDimension
+from verdikt.inference import ollama
 from verdikt.inference.prompts import PROMPT_KEYS, load_prompts, render
 from verdikt.inference.resolver import LLMTarget
 from verdikt.llm_activity import bus as _bus
@@ -27,8 +28,14 @@ class ProfileCrystalliser:
         target: LLMTarget,
         prompts: dict[str, str] | None = None,
         activity_user_id: str | None = None,
+        max_context: int = 16384,
+        ollama_timeout: float = 900.0,
     ) -> None:
         self._target = target
+        self._max_context = max_context
+        self._ollama_timeout = ollama_timeout
+        self._context = 0  # context of the last Ollama call
+        self.warnings: list[str] = []  # user-facing notes about the last crystallise() run
         self._prompts = prompts or dict(PROMPT_KEYS)
         self._activity_user_id = activity_user_id
 
@@ -44,6 +51,7 @@ class ProfileCrystalliser:
 
         on_tokens(prompt, completion) is called after each LLM call with running totals.
         """
+        self.warnings = []
         dimensions: list[DimensionProfile] = []
         total_prompt = 0
         total_completion = 0
@@ -89,60 +97,24 @@ class ProfileCrystalliser:
 
             pass_summaries: list[str] = []
 
+            fewest_examples = _TOP_N
+
             for pass_idx, group in enumerate(self._split_passes(scored, actual_passes)):
-                group_sorted = sorted(group, key=lambda x: x[0])
-                bottom = group_sorted[:_TOP_N]
-                top = group_sorted[-_TOP_N:]
-                score_range = group_sorted[-1][0] - group_sorted[0][0]
-
-                # Build examples text; images become [Image N] references, bytes collected in order
-                image_counter = 0
-                images_for_prompt: list[bytes] = []
-
-                def _fmt(score: float, content: str | None, img_bytes: bytes | None) -> str:
-                    nonlocal image_counter
-                    if img_bytes is not None:
-                        image_counter += 1
-                        images_for_prompt.append(img_bytes)
-                        label = f"[Image {image_counter}]"
-                        if content:
-                            label += f" — {content}"
-                        return f'<example score="{score:.1f}">\n{label}\n</example>\n\n'
-                    return f'<example score="{score:.1f}">\n{content}\n</example>\n\n'
-
-                examples_text = f"Highest-rated examples (scores {top[0][0]:.1f}–{top[-1][0]:.1f}):\n\n"
-                for s, c, i in reversed(top):
-                    examples_text += _fmt(s, c, i)
-                examples_text += f"---\n\nLowest-rated examples (scores {bottom[0][0]:.1f}–{bottom[-1][0]:.1f}):\n\n"
-                for s, c, i in bottom:
-                    examples_text += _fmt(s, c, i)
-
-                if score_range < 1.0:
-                    contrast_instruction = (
-                        f"Note: the scores are tightly clustered ({group_sorted[0][0]:.1f}–{group_sorted[-1][0]:.1f}), "
-                        f"so there is little contrast between 'high' and 'low' here. "
-                        f"Instead, describe the common properties shared across all examples that explain "
-                        f"why this dimension scores {'consistently high' if typical_score >= 3.0 else 'consistently low'}."
-                    )
-                else:
-                    contrast_instruction = (
-                        "Compare the highest-rated and lowest-rated examples. "
-                        "Identify the specific, concrete properties that are present in the high-scoring "
-                        "examples but absent or reversed in the low-scoring ones."
-                    )
-
                 pass_label = f"Crystallise · {dim.name}" if actual_passes == 1 else f"Crystallise · {dim.name} (pass {pass_idx + 1}/{actual_passes})"
-                prompt = render(
-                    self._prompts.get("prompt.crystalliser.dimension", PROMPT_KEYS["prompt.crystalliser.dimension"]),
-                    DOMAIN=domain_hint,
-                    DIM_NAME=dim.name,
-                    DIM_DESCRIPTION=dim.description,
-                    EXAMPLES=examples_text,
-                    CONTRAST_INSTRUCTION=contrast_instruction,
-                )
-
-                log.debug("crystalliser: calling LLM for dim '%s' pass %d/%d (project=%s)", dim.name, pass_idx + 1, actual_passes, project.id)
-                raw, pt, ct = self._call_llm(prompt, images=images_for_prompt or None, context=pass_label)
+                per_side = min(_TOP_N, len(group))
+                while True:
+                    prompt, images = self._dimension_prompt(dim, group, per_side, domain_hint, typical_score)
+                    log.debug("crystalliser: calling LLM for dim '%s' pass %d/%d (project=%s)", dim.name, pass_idx + 1, actual_passes, project.id)
+                    try:
+                        raw, pt, ct = self._call_llm(prompt, images=images or None, context=pass_label)
+                        break
+                    except ollama.ContextOverflowError:
+                        if per_side == 1:
+                            raise
+                        per_side -= 1
+                        fewest_examples = min(fewest_examples, per_side)
+                        log.warning("crystalliser: dim '%s' does not fit the context, retrying with %d examples per side (project=%s)",
+                                    dim.name, per_side, project.id)
                 total_prompt += pt
                 total_completion += ct
                 if on_tokens:
@@ -155,6 +127,12 @@ class ProfileCrystalliser:
                     pass_summary = raw.strip()
                 if pass_summary:
                     pass_summaries.append(pass_summary)
+
+            if fewest_examples < _TOP_N:
+                self.warnings.append(
+                    f"{dim.name}: only the {fewest_examples} highest- and {fewest_examples} lowest-rated examples "
+                    f"fitted the model's context, instead of up to {_TOP_N} each."
+                )
 
             if len(pass_summaries) == 0:
                 summary = "Unable to generate summary."
@@ -223,6 +201,63 @@ class ProfileCrystalliser:
             created_at=datetime.now(timezone.utc),
         )
         return profile, total_prompt, total_completion
+
+    def _dimension_prompt(
+        self,
+        dim: RatingDimension,
+        group: list[tuple[float, str | None, bytes | None]],
+        per_side: int,
+        domain_hint: str,
+        typical_score: float,
+    ) -> tuple[str, list[bytes]]:
+        """Prompt with the per_side highest- and lowest-rated examples, and its images in order."""
+        group_sorted = sorted(group, key=lambda x: x[0])
+        bottom = group_sorted[:per_side]
+        top = group_sorted[-per_side:]
+        score_range = group_sorted[-1][0] - group_sorted[0][0]
+
+        # Images become [Image N] references; their bytes are collected in the same order
+        images: list[bytes] = []
+
+        def _fmt(score: float, content: str | None, img_bytes: bytes | None) -> str:
+            if img_bytes is not None:
+                images.append(img_bytes)
+                label = f"[Image {len(images)}]"
+                if content:
+                    label += f" — {content}"
+                return f'<example score="{score:.1f}">\n{label}\n</example>\n\n'
+            return f'<example score="{score:.1f}">\n{content}\n</example>\n\n'
+
+        examples_text = f"Highest-rated examples (scores {top[0][0]:.1f}–{top[-1][0]:.1f}):\n\n"
+        for s, c, i in reversed(top):
+            examples_text += _fmt(s, c, i)
+        examples_text += f"---\n\nLowest-rated examples (scores {bottom[0][0]:.1f}–{bottom[-1][0]:.1f}):\n\n"
+        for s, c, i in bottom:
+            examples_text += _fmt(s, c, i)
+
+        if score_range < 1.0:
+            contrast_instruction = (
+                f"Note: the scores are tightly clustered ({group_sorted[0][0]:.1f}–{group_sorted[-1][0]:.1f}), "
+                f"so there is little contrast between 'high' and 'low' here. "
+                f"Instead, describe the common properties shared across all examples that explain "
+                f"why this dimension scores {'consistently high' if typical_score >= 3.0 else 'consistently low'}."
+            )
+        else:
+            contrast_instruction = (
+                "Compare the highest-rated and lowest-rated examples. "
+                "Identify the specific, concrete properties that are present in the high-scoring "
+                "examples but absent or reversed in the low-scoring ones."
+            )
+
+        prompt = render(
+            self._prompts.get("prompt.crystalliser.dimension", PROMPT_KEYS["prompt.crystalliser.dimension"]),
+            DOMAIN=domain_hint,
+            DIM_NAME=dim.name,
+            DIM_DESCRIPTION=dim.description,
+            EXAMPLES=examples_text,
+            CONTRAST_INSTRUCTION=contrast_instruction,
+        )
+        return prompt, images
 
     @staticmethod
     def _split_passes(
@@ -303,21 +338,12 @@ class ProfileCrystalliser:
         return text, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0)
 
     def _call_ollama(self, prompt: str, images: list[bytes] | None = None) -> tuple[str, int, int]:
-        payload: dict = {
-            "model": self._target.model,
-            "prompt": prompt,
-            "format": "json",
-            "stream": False,
-        }
-        if images:
-            payload["images"] = [base64.b64encode(img).decode() for img in images]
-        headers = {"Authorization": f"Bearer {self._target.api_key}"} if self._target.api_key else {}
-        response = httpx.post(
-            f"{self._target.base_url}/api/generate",
-            json=payload,
-            headers=headers,
-            timeout=120.0,
-        )
-        response.raise_for_status()
-        rdata = response.json()
+        try:
+            rdata, self._context = ollama.generate(
+                self._target, prompt, [base64.b64encode(img).decode() for img in images or []],
+                max_context=self._max_context, timeout=self._ollama_timeout, min_context=self._context,
+            )
+        except ollama.ContextOverflowError:
+            self._context = self._max_context
+            raise
         return rdata.get("response", ""), rdata.get("prompt_eval_count", 0), rdata.get("eval_count", 0)

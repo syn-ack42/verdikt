@@ -234,7 +234,10 @@ def start_analysis(
     _target = target
 
     def _run() -> None:
-        discoverer = DimensionDiscoverer(target=_target, prompts=load_prompts(auth_session), activity_user_id=_user_id)
+        discoverer = DimensionDiscoverer(
+            target=_target, prompts=load_prompts(auth_session), activity_user_id=_user_id,
+            max_context=config.inference.ollama_max_context, ollama_timeout=config.inference.ollama_timeout,
+        )
         prompt_tokens = 0
         completion_tokens = 0
         descriptions: list[tuple[float, str]] = []
@@ -379,7 +382,10 @@ def resume_analysis(
     _descriptions = descriptions
 
     def _run_synthesis() -> None:
-        discoverer = DimensionDiscoverer(target=_target_resume, activity_user_id=_user_id)
+        discoverer = DimensionDiscoverer(
+            target=_target_resume, activity_user_id=_user_id,
+            max_context=config.inference.ollama_max_context, ollama_timeout=config.inference.ollama_timeout,
+        )
         try:
             if stop_flag:
                 _analysis_status[project_id]["error"] = "Cancelled"

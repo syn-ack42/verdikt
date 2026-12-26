@@ -319,6 +319,8 @@ All configuration is via environment variables (prefix `VERDIKT_`):
 | `VERDIKT_ROOT_PATH` | *(empty)* | ASGI subpath prefix (e.g. `/verdikt`) |
 | `VERDIKT_CORS_ORIGINS` | `http://localhost:5173` | Allowed CORS origins |
 | `VERDIKT_INFERENCE__OLLAMA_BASE_URL` | `http://localhost:11434` | Ollama API URL |
+| `VERDIKT_INFERENCE__OLLAMA_MAX_CONTEXT` | `16384` | Largest context (tokens) requested from Ollama for profile building and Discovery. Only what a prompt needs is requested; larger values use more memory |
+| `VERDIKT_INFERENCE__OLLAMA_PROFILE_TIMEOUT` | `900` | Seconds to wait for each Ollama answer while building a profile |
 | `VERDIKT_INFERENCE__OLLAMA_MODEL` | `llama3.1:8b` | Fallback LLM when no catalog default is set for a domain |
 | `VERDIKT_INFERENCE__EMBEDDING_MODEL` | `all-MiniLM-L6-v2` | Fallback sentence-transformers embedding model for text projects |
 | `VERDIKT_INFERENCE__CLIP_MODEL` | `openai/clip-vit-base-patch32` | CLIP model for image embedding (HuggingFace model ID) |
