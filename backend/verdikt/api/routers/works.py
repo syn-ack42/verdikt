@@ -87,6 +87,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from verdikt.api.deps import get_cached_chroma_client, get_config, get_current_user, get_session, get_storage
+from verdikt.api.sse import sse_response
 from verdikt.core.user_models import AuthenticatedUser
 from verdikt.core.models import Domain, MaterialItem, PipelinePhase, PluginConfig
 from verdikt.plugins.filedrop import FileDropPlugin, _EXT_TO_CONTENT_TYPE
@@ -587,21 +588,21 @@ def ingest_from_plugin_stream(
     if saved_cfg is None:
         def _err() -> Generator[str, None, None]:
             yield f"data: {json.dumps({'error': 'No plugin config found. Provide config in request body.'})}\n\n"
-        return StreamingResponse(_err(), media_type="text/event-stream")
+        return sse_response(_err())
 
     try:
         cls = get_plugin(body.plugin_name)
     except KeyError:
         def _err2() -> Generator[str, None, None]:
             yield f"data: {json.dumps({'error': f'Unknown plugin: {body.plugin_name!r}'})}\n\n"
-        return StreamingResponse(_err2(), media_type="text/event-stream")
+        return sse_response(_err2())
 
     plugin = _get_cached_plugin(cls, body.plugin_name, _enrich_config(body.plugin_name, saved_cfg.config, backend, getattr(proj.domain, "value", proj.domain)))
-    total = plugin.estimate_count()
 
     def event_stream() -> Generator[str, None, None]:
         added = updated = skipped = 0
         try:
+            total = plugin.estimate_count()
             if total is not None:
                 yield f"data: {json.dumps({'total': total})}\n\n"
             # Index existing items by work_id for O(1) dedup
@@ -633,7 +634,7 @@ def ingest_from_plugin_stream(
             return
         yield f"data: {json.dumps({'complete': True, 'added': added, 'updated': updated, 'skipped': skipped})}\n\n"
 
-    return StreamingResponse(event_stream(), media_type="text/event-stream")
+    return sse_response(event_stream())
 
 
 @router.get("/update-plugin/status")
@@ -661,7 +662,7 @@ def update_from_plugin_stream(
     if not cfgs:
         def _err() -> Generator[str, None, None]:
             yield f"data: {json.dumps({'error': 'No plugin config saved for this project.'})}\n\n"
-        return StreamingResponse(_err(), media_type="text/event-stream")
+        return sse_response(_err())
 
     cfg = cfgs[0]
     try:
@@ -669,7 +670,7 @@ def update_from_plugin_stream(
     except KeyError:
         def _err2() -> Generator[str, None, None]:
             yield f"data: {json.dumps({'error': f'Unknown plugin: {cfg.plugin_name!r}'})}\n\n"
-        return StreamingResponse(_err2(), media_type="text/event-stream")
+        return sse_response(_err2())
 
     plugin = _get_cached_plugin(cls, cfg.plugin_name, _enrich_config(cfg.plugin_name, cfg.config, backend, getattr(proj.domain, "value", proj.domain)))
     stored = mat_store.list_by_source_plugin(proj.id, cfg.plugin_name)
@@ -758,7 +759,7 @@ def update_from_plugin_stream(
 
         yield f"data: {json.dumps({'complete': True, 'updated': updated, 'unchanged': unchanged})}\n\n"
 
-    return StreamingResponse(event_stream(), media_type="text/event-stream")
+    return sse_response(event_stream())
 
 
 @router.get("/chunk/{chunk_id}")

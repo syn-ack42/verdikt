@@ -1434,3 +1434,89 @@ def test_migration_flags_the_known_model(tmp_path):
     with Session(engine) as s:
         assert s.get(ModelCatalogRow, "llama3.2-vision:latest").single_image is True
         assert s.get(ModelCatalogRow, "minicpm-v:latest").single_image is False
+
+
+# ── Following a profile build without its stream ─────────────────────────────
+
+@pytest.fixture
+def slow_build(client, project_id, mem_engine, monkeypatch):
+    """A build that waits for .release, and fails if .error is set."""
+    import threading
+    from types import SimpleNamespace
+
+    from verdikt.api.routers import profile as profile_router
+    from verdikt.core.models import PreferenceProfile, Rating
+    from verdikt.storage.sqlite import SQLiteRatingStore
+
+    client.put(f"/api/projects/{project_id}", json={"crystallisation_threshold": 1})
+    with Session(mem_engine) as s:
+        SQLiteRatingStore(s).save(Rating(project_id=project_id, chunk_id="c", material_item_id="m", dimension_scores={"Prose": 3}))
+        s.commit()
+    build = SimpleNamespace(
+        release=threading.Event(), error=None, url=f"/api/projects/{project_id}/profile/crystallise",
+    )
+
+    class FakeCrystalliser:
+        def __init__(self, *_args, **_kwargs):
+            self.warnings = ["a warning"]
+
+        def crystallise(self, project, on_tokens, **_kwargs):
+            on_tokens(10, 5)
+            assert build.release.wait(10)
+            if build.error:
+                raise RuntimeError(build.error)
+            return PreferenceProfile(project_id=project.id, version=1, dimensions=[], overall_summary="S", rating_count=1), 10, 5
+
+    monkeypatch.setattr(profile_router, "ProfileCrystalliser", FakeCrystalliser)
+    monkeypatch.setattr(profile_router, "get_user_engine", lambda _user: mem_engine)
+    monkeypatch.setattr(profile_router, "_crystallise_status", {})
+    yield build
+    build.release.set()
+
+
+def _events(text: str) -> list[dict]:
+    import json
+    return [json.loads(line[6:]) for line in text.splitlines() if line.startswith("data: ")]
+
+
+@pytest.mark.parametrize("error", [None, "model exploded"])
+def test_build_sends_heartbeats_and_keeps_its_result(client, slow_build, monkeypatch, error):
+    import threading
+
+    from verdikt.api import sse
+
+    monkeypatch.setattr(sse, "HEARTBEAT_SECONDS", 0.05)
+    slow_build.error = error
+    threading.Timer(0.4, slow_build.release.set).start()
+    resp = client.post(f"{slow_build.url}/stream")
+
+    assert resp.text.count(sse.HEARTBEAT) >= 2
+    assert resp.headers["x-accel-buffering"] == "no"
+    assert [e["type"] for e in _events(resp.text)] == ["started", "progress", "error" if error else "done"]
+    status = client.get(f"{slow_build.url}/status").json()
+    assert status["running"] is False
+    assert status["last_result"] == {"error": error, "warnings": ["a warning"]}
+
+
+def test_second_build_is_refused_and_status_is_private(client, slow_build):
+    import threading
+
+    from verdikt.api.routers import profile as profile_router
+
+    thread = threading.Thread(target=client.post, args=(f"{slow_build.url}/stream",))
+    thread.start()
+    for _ in range(100):
+        if client.get(f"{slow_build.url}/status").json()["tokens_prompt"]:
+            break
+        threading.Event().wait(0.02)
+    assert client.get(f"{slow_build.url}/status").json()["running"] is True
+    assert client.post(f"{slow_build.url}/stream").status_code == 409
+    assert client.post(slow_build.url).status_code == 409
+
+    entry = next(iter(profile_router._crystallise_status.values()))
+    owner, entry["user_id"] = entry["user_id"], "someone else"
+    assert client.get(f"{slow_build.url}/status").json()["running"] is False
+    entry["user_id"] = owner
+    slow_build.release.set()
+    thread.join(10)
+    assert client.get(f"{slow_build.url}/status").json()["running"] is False

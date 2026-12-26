@@ -11,6 +11,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from verdikt.api.deps import get_auth_session, get_cached_chroma_client, get_config, get_current_user, get_session
+from verdikt.api.sse import sse_response
 from verdikt.core.models import Domain, PipelinePhase
 from verdikt.core.user_models import AuthenticatedUser
 from verdikt.inference.resolver import resolve_embedder
@@ -296,4 +297,4 @@ def start_batch_stream(
                 })
                 break
 
-    return StreamingResponse(event_stream(), media_type="text/event-stream")
+    return sse_response(event_stream())

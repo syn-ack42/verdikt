@@ -175,6 +175,13 @@ Ollama's default context can be as small as 4096 tokens, and it cuts longer prom
 - `ProfileCrystalliser` answers that error with fewer examples per side (5 → 1) and records it in `warnings`, which the profile page shows after a build.
 - `LLMJudge` sends one chunk per call and does not use it.
 
+## Long-running streams
+
+Proxies cut connections that stay silent (nginx after 60 s by default), so every event stream goes through `sse_response()` in `api/sse.py`. It sends an SSE comment every 15 s while nothing else happens and turns off nginx buffering. Slow work belongs inside the generator, not before the response is returned.
+
+- Profile builds run in a thread and survive a lost connection. `GET /profile/crystallise/status` reports the running build and, afterwards, how it ended (`last_result`, in memory only, visible only to the user who started it). The profile page switches to polling it when the stream breaks. A second build of the same project is refused with 409 while one runs.
+- Plugin ingest, plugin update, batch ingest and pipeline runs stop when the client disconnects.
+
 ## Token usage & budget
 
 - `token_usage` and `token_grants` tables in `auth.db`; `UserRow` gains `daily_token_grant` (null=unlimited), `token_grant_expiry_days` (default 7)

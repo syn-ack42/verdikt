@@ -373,6 +373,7 @@ export interface CrystalliseStatus {
   running: boolean
   tokens_prompt: number
   tokens_completion: number
+  last_result: { error: string | null; warnings: string[] } | null  // how the last build ended
 }
 
 export interface ProjectDefaults {
