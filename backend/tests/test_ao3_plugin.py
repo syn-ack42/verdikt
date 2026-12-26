@@ -93,8 +93,8 @@ def test_config_schema():
     assert "username" in schema["properties"]
     assert "password" in schema["properties"]
     assert schema["properties"]["password"]["format"] == "password"
-    assert "username" in schema["required"]
-    assert "password" in schema["required"]
+    # Credentials are optional: public works can be fetched anonymously.
+    assert schema["required"] == []
 
 
 def test_plugin_name():
