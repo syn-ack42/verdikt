@@ -104,15 +104,15 @@ def test_prompt_contains_profile_summary(judge, project, profile):
     assert "Prefers measured pace" in prompt
 
 
-def test_truncation_applied(judge, project, profile):
-    long_text = " ".join(["word"] * 600)
+def test_long_text_is_sent_in_full(judge, project, profile):
+    long_text = " ".join(f"word{i}" for i in range(800))
     with patch("verdikt.inference.judge.httpx.post", return_value=_mock_response(
         {"Prose": {"score": 3, "explanation": "ok"}, "Pacing": {"score": 3, "explanation": "ok"}}
     )) as mock_post:
         judge.score_chunk(long_text, profile, project)
 
     prompt = mock_post.call_args[1]["json"]["prompt"]
-    assert "…" in prompt
+    assert long_text in prompt
 
 
 def test_json_parse_error_falls_back_to_typical(judge, project, profile):

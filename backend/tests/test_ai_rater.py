@@ -45,10 +45,9 @@ def _make_stores(chunks: list[Chunk], ratings: list[Rating], ai_ratings: list[Ra
     chunk_store.get.side_effect = lambda cid: next((c for c in chunks if c.id == cid), None)
     chunk_store.get_by_ids.side_effect = lambda ids: [c for c in chunks if c.id in ids]
 
-    all_ratings = ratings + (ai_ratings or [])
     rating_store = MagicMock()
     rating_store.list_unconfirmed_ai.return_value = ai_ratings or []
-    rating_store.get_all_rated_chunk_ids.return_value = {r.chunk_id for r in all_ratings}
+    rating_store.get_complete_human_rated_chunk_ids.return_value = {r.chunk_id for r in ratings}
     rating_store.save = MagicMock()
     rating_store.update_ai_scores = MagicMock()
 
@@ -80,15 +79,24 @@ def test_rated_chunks_excluded():
     existing = [Rating(project_id="proj", chunk_id="c1", material_item_id="m1", dimension_scores={"Prose": 3.0})]
 
     chunk_store, rating_store, mat_store, vs, emb = _make_stores(chunks, existing)
-    # c1 is already rated → get_all_rated_chunk_ids returns {"c1"}
-    rating_store.get_all_rated_chunk_ids.return_value = {"c1"}
 
     rater = AIRater(vs, emb, _make_judge(), chunk_store, rating_store, mat_store)
     events = _collect_events(rater, project, profile, batch_size=10)
 
     saved_ids = [call.args[0].chunk_id for call in rating_store.save.call_args_list]
-    assert "c1" not in saved_ids
-    assert "c2" in saved_ids or "c3" in saved_ids
+    assert sorted(saved_ids) == ["c2", "c3"]
+
+
+def test_ai_rated_chunks_are_rescored_not_rated_again():
+    project = _make_project()
+    chunks = [_make_chunk("c1"), _make_chunk("c2")]
+    ai_rating = Rating(project_id="proj", chunk_id="c1", material_item_id="m1", dimension_scores={"Prose": 3.0}, is_ai=True)
+    chunk_store, rating_store, mat_store, vs, emb = _make_stores(chunks, [], [ai_rating])
+
+    rater = AIRater(vs, emb, _make_judge(), chunk_store, rating_store, mat_store)
+    _collect_events(rater, project, _make_profile(project), batch_size=10)
+
+    assert [call.args[0].chunk_id for call in rating_store.save.call_args_list] == ["c2"]
 
 
 def test_rescore_unconfirmed_runs_first():
@@ -98,7 +106,6 @@ def test_rescore_unconfirmed_runs_first():
     ai_rating = Rating(project_id="proj", chunk_id="c1", material_item_id="m1", dimension_scores={"Prose": 3.0}, is_ai=True)
 
     chunk_store, rating_store, mat_store, vs, emb = _make_stores(chunks, [], [ai_rating])
-    rating_store.get_all_rated_chunk_ids.return_value = {"c1"}
 
     judge = _make_judge(4.5)
     rater = AIRater(vs, emb, judge, chunk_store, rating_store, mat_store)
@@ -122,7 +129,6 @@ def test_stop_condition_triggers_after_declining_batches():
     # 30 chunks → 3 batches of 10
     chunks = [_make_chunk(f"c{i}") for i in range(30)]
     chunk_store, rating_store, mat_store, vs, emb = _make_stores(chunks, [])
-    rating_store.get_all_rated_chunk_ids.return_value = set()
     vs.query.return_value = [{"id": c.id} for c in chunks]
 
     # Scores decline: 4.0, 3.0, 2.0 → window=3, threshold=2.5 → should stop after 3rd batch
@@ -153,7 +159,6 @@ def test_stop_condition_not_triggered_on_single_dip():
     # Only 2 batches — not enough for stop_window=3
     chunks = [_make_chunk(f"c{i}") for i in range(20)]
     chunk_store, rating_store, mat_store, vs, emb = _make_stores(chunks, [])
-    rating_store.get_all_rated_chunk_ids.return_value = set()
     vs.query.return_value = [{"id": c.id} for c in chunks]
 
     judge = _make_judge(1.5)  # low score, but only 2 batches
@@ -170,7 +175,6 @@ def test_complete_event_when_pool_exhausted():
     profile = _make_profile(project)
     chunks = [_make_chunk("c1")]
     chunk_store, rating_store, mat_store, vs, emb = _make_stores(chunks, [])
-    rating_store.get_all_rated_chunk_ids.return_value = set()
     vs.query.return_value = [{"id": "c1"}]
 
     rater = AIRater(vs, emb, _make_judge(), chunk_store, rating_store, mat_store)
@@ -184,7 +188,6 @@ def test_user_stop_respected():
     profile = _make_profile(project)
     chunks = [_make_chunk(f"c{i}") for i in range(100)]
     chunk_store, rating_store, mat_store, vs, emb = _make_stores(chunks, [])
-    rating_store.get_all_rated_chunk_ids.return_value = set()
     vs.query.return_value = [{"id": c.id} for c in chunks]
 
     stop_flag: list = []
@@ -237,7 +240,6 @@ def test_image_project_skips_text_embedding():
               content=b"\xff\xd8\xff", position=0, size=1),
     ]
     chunk_store, rating_store, mat_store, vs, emb = _make_stores(chunks, [])
-    rating_store.get_all_rated_chunk_ids.return_value = set()
 
     judge = MagicMock(spec=LLMJudge)
     judge.score_chunk.return_value = ({"Composition": 4.0}, 4.0, {}, None)
@@ -258,7 +260,6 @@ def test_image_project_still_rates_chunks():
         for i in range(3)
     ]
     chunk_store, rating_store, mat_store, vs, emb = _make_stores(chunks, [])
-    rating_store.get_all_rated_chunk_ids.return_value = set()
 
     judge = MagicMock(spec=LLMJudge)
     judge.score_chunk.return_value = ({"Composition": 3.5}, 3.5, {}, None)
