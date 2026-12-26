@@ -223,6 +223,7 @@ export default function ProjectSettingsDialog({ project, onClose }: Props) {
                   setLlmKeySource(isPersonal ? 'personal' : null)
                 }}
                 listMaxHeight={280}
+                needsMultipleImages={isImage}
               />
               {selectedLlmModel?.source === 'venice' && (
                 <p style={{ margin: '6px 0 0', fontSize: 12, color: '#7c3aed', lineHeight: 1.4 }}>

@@ -213,7 +213,7 @@ class LLMJudge:
             if image_b64 and ("vision" in body.lower() or "multimodal" in body.lower() or "image" in body.lower()):
                 raise RuntimeError(
                     f"Model '{self._target.model}' does not support image input. "
-                    "Use a vision-capable model such as llava or llama3.2-vision for image projects."
+                    "Use a vision-capable model such as llava or minicpm-v for image projects."
                 ) from exc
             raise RuntimeError(f"Ollama returned {status}: {body}") from exc
 

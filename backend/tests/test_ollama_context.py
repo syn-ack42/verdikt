@@ -116,12 +116,19 @@ def test_other_errors_are_not_treated_as_overflow(monkeypatch):
 
     def post(url, **kwargs):
         calls.append(kwargs)
-        return httpx.Response(400, json={"error": "this model only supports one image"}, request=httpx.Request("POST", url))
+        return httpx.Response(400, json={"error": "some other problem"}, request=httpx.Request("POST", url))
 
     monkeypatch.setattr(httpx, "post", post)
     with pytest.raises(httpx.HTTPStatusError):
         ollama.generate(TARGET, "x", max_context=16384, timeout=1)
     assert len(calls) == 1
+
+
+def test_single_image_refusal_is_explained(monkeypatch):
+    message = "this model only supports one image while more than one image requested"
+    monkeypatch.setattr(httpx, "post", lambda url, **_: httpx.Response(400, json={"error": message}, request=httpx.Request("POST", url)))
+    with pytest.raises(RuntimeError, match="'m' accepts only one image per request.*Choose another"):
+        ollama.generate(TARGET, "x", ["aW1n", "aW1n"], max_context=16384, timeout=1)
 
 
 def test_timeout_names_the_cause(monkeypatch):

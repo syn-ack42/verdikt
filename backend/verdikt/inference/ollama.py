@@ -11,7 +11,7 @@ import math
 
 import httpx
 
-from verdikt.inference.resolver import LLMTarget
+from verdikt.inference.resolver import LLMTarget, single_image_message
 
 log = logging.getLogger(__name__)
 
@@ -65,6 +65,8 @@ def generate(
                 f"Ollama did not answer within {timeout:.0f} seconds. "
                 "Use a smaller model or raise the Ollama timeout in the server configuration."
             ) from exc
+        if response.status_code == 400 and "only supports one image" in response.text.lower():
+            raise RuntimeError(single_image_message(target.model))
         if not _is_overflow(response):
             response.raise_for_status()
             return response.json(), context

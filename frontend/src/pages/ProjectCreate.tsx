@@ -130,6 +130,8 @@ export default function ProjectCreate() {
 
   const selectedLlmModel = (llmModels ?? []).find(m => m.id === (llmModel || defaultLlm))
   const selectedEmbModel = (embModels ?? []).find(m => m.id === embModel)
+  // Without this, the project would fall back to the server's text model
+  const needsLlmChoice = isImage && !!modelDefaults && !!llmModels && (!selectedLlmModel || !!selectedLlmModel.single_image)
   const selectedLlmIsPersonal = llmKeySource === 'personal'
   const selectedEmbIsPersonal = embKeySource === 'personal'
 
@@ -255,7 +257,13 @@ export default function ProjectCreate() {
                   setLlmKeySource(isPersonal ? 'personal' : null)
                 }}
                 listMaxHeight={280}
+                needsMultipleImages={isImage}
               />
+              {needsLlmChoice && (
+                <p style={{ margin: '6px 0 0', fontSize: 12, color: '#b45309', lineHeight: 1.4 }}>
+                  There is no default model for image projects. Choose one.
+                </p>
+              )}
               {selectedLlmModel?.source === 'venice' && (
                 <p style={{ margin: '6px 0 0', fontSize: 12, color: '#7c3aed', lineHeight: 1.4 }}>
                   {selectedLlmIsPersonal
@@ -404,17 +412,17 @@ export default function ProjectCreate() {
         <div style={{ display: 'flex', gap: 10 }}>
           <button
             type="submit"
-            disabled={create.isPending}
+            disabled={create.isPending || needsLlmChoice}
             style={{
               padding: '10px 24px',
               background: '#6b7de0',
               color: '#fff',
               border: 'none',
               borderRadius: 6,
-              cursor: create.isPending ? 'default' : 'pointer',
+              cursor: create.isPending || needsLlmChoice ? 'default' : 'pointer',
               fontSize: 14,
               fontWeight: 600,
-              opacity: create.isPending ? 0.7 : 1,
+              opacity: create.isPending || needsLlmChoice ? 0.7 : 1,
             }}
           >
             {create.isPending ? 'Creating…' : 'Create Project'}

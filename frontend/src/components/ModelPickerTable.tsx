@@ -8,6 +8,7 @@ interface Props {
   onSelect: (id: string | null, isPersonal: boolean) => void
   noneLabel?: string
   listMaxHeight?: number
+  needsMultipleImages?: boolean  // models limited to one image per request can't be chosen
 }
 
 const COLS = '18px 1fr 55px 90px'
@@ -65,7 +66,7 @@ function sortSelectedFirst(
 }
 
 export default function ModelPickerTable({
-  models, selectedId, isPersonalSelected, onSelect, noneLabel, listMaxHeight = 260,
+  models, selectedId, isPersonalSelected, onSelect, noneLabel, listMaxHeight = 260, needsMultipleImages = false,
 }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const [search, setSearch] = useState('')
@@ -150,13 +151,15 @@ export default function ModelPickerTable({
 
   const renderRow = (m: ModelCatalogEntry, isPersonal: boolean, last: boolean) => {
     const selected = isRowSelected(m, isPersonal)
+    const unusable = needsMultipleImages && !!m.single_image
     return (
       <div
         key={isPersonal ? `p:${m.id}` : m.id}
         data-selected={selected ? 'true' : undefined}
-        onClick={() => onSelect(m.id, isPersonal)}
-        style={{ ...rowOuter(selected), borderBottom: last ? 'none' : '1px solid var(--border)' }}
-        onMouseEnter={e => hover(e, true, selected)}
+        aria-disabled={unusable || undefined}
+        onClick={() => { if (!unusable) onSelect(m.id, isPersonal) }}
+        style={{ ...rowOuter(selected), borderBottom: last ? 'none' : '1px solid var(--border)', ...(unusable ? { cursor: 'not-allowed', opacity: 0.6 } : {}) }}
+        onMouseEnter={e => hover(e, !unusable, selected)}
         onMouseLeave={e => hover(e, false, selected)}
       >
         {/* Main grid row */}
@@ -170,6 +173,7 @@ export default function ModelPickerTable({
               {!isPersonal && m.source === 'venice' && <Badge label="Charged via site" color="#7c3aed" />}
               {!isPersonal && m.source === 'openrouter' && <Badge label="Charged via site" color="#0ea5e9" />}
               {!isPersonal && m.source !== 'venice' && m.source !== 'openrouter' && <Badge label="Local" color="#666" />}
+              {unusable && <Badge label="One image only" color="#c00" />}
               {m.is_default && !isPersonal && <Badge label="★ Default" color="#c08020" />}
               {m.privacy === 'private' && (
                 <span title="Venice does not log or retain prompts" style={{ fontSize: 10, padding: '1px 5px', borderRadius: 3, background: 'rgba(5,150,105,0.12)', color: '#059669', fontWeight: 600, letterSpacing: 0.3, flexShrink: 0 }}>🔒 Private</span>
@@ -198,6 +202,11 @@ export default function ModelPickerTable({
             )}
           </div>
         </div>
+        {unusable && (
+          <div style={{ padding: '1px 12px 4px 39px', fontSize: 11, color: '#c00', lineHeight: 1.4 }}>
+            Can't be used for image projects: building a profile compares several images.
+          </div>
+        )}
         {/* Description — full width below grid */}
         {m.description && (
           <div style={{ padding: '1px 12px 7px 39px', fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.4 }}>

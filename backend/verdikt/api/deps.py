@@ -134,6 +134,13 @@ def _migrate_auth_db(engine: Engine) -> None:
         if "privacy" not in catalog_cols:
             conn.execute(_text("ALTER TABLE model_catalog ADD COLUMN privacy TEXT"))
             conn.commit()
+        if "single_image" not in catalog_cols:
+            conn.execute(_text("ALTER TABLE model_catalog ADD COLUMN single_image INTEGER NOT NULL DEFAULT 0"))
+            # Flag the known model now; others are detected on the next Ollama sync
+            conn.execute(_text(
+                "UPDATE model_catalog SET single_image = 1 WHERE source = 'ollama' AND id LIKE '%llama3.2-vision%'"
+            ))
+            conn.commit()
         if "venice_api_key_enc" not in user_cols:
             conn.execute(_text("ALTER TABLE users ADD COLUMN venice_api_key_enc TEXT"))
             conn.commit()

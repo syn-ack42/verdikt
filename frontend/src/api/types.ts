@@ -103,6 +103,7 @@ export interface ModelCatalogEntry {
   input_cost_usd_per_mtok?: number | null
   output_cost_usd_per_mtok?: number | null
   privacy?: string | null
+  single_image?: boolean
   synced_at?: string | null
   personal_only?: boolean
 }

@@ -6,9 +6,10 @@ from sqlalchemy.orm import Session
 
 from typing import Annotated
 
-from verdikt.api.deps import get_cached_chroma_client, get_config, get_current_user, get_session
+from verdikt.api.deps import get_auth_session, get_cached_chroma_client, get_config, get_current_user, get_session
 from verdikt.core.user_models import AuthenticatedUser
 from verdikt.core.models import Domain, Project, RatingDimension
+from verdikt.inference.resolver import single_image_problem
 from verdikt.storage.sqlite import SQLiteChunkStore, SQLiteIgnoredSourceStore, SQLiteMaterialStore, SQLiteProfileStore, SQLiteProjectStore, SQLiteRatingStore
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
@@ -102,7 +103,10 @@ def list_projects(session: Session = Depends(get_session)) -> list[dict]:
 def create_project(
     body: ProjectCreate,
     session: Session = Depends(get_session),
+    auth_session: Session = Depends(get_auth_session),
 ) -> dict:
+    if problem := single_image_problem(body.domain, body.llm_model, auth_session):
+        raise HTTPException(status_code=422, detail=problem)
     cfg = get_config()
     chunk_min = body.chunk_min_size if body.chunk_min_size is not None else cfg.default_chunk_min_size
     chunk_max = body.chunk_max_size if body.chunk_max_size is not None else cfg.default_chunk_max_size
@@ -155,6 +159,7 @@ def update_project(
     project_id: str,
     body: ProjectUpdate,
     session: Session = Depends(get_session),
+    auth_session: Session = Depends(get_auth_session),
 ) -> dict:
     from sqlalchemy import update as sql_update
     from verdikt.storage.orm import ProjectRow
@@ -187,6 +192,9 @@ def update_project(
     if body.min_profile_confidence is not None:
         values["min_profile_confidence"] = body.min_profile_confidence
     if body.llm_model is not None:
+        # An unchanged model is accepted, so that other settings of the project can still be saved
+        if body.llm_model != proj.llm_model and (problem := single_image_problem(proj.domain, body.llm_model, auth_session)):
+            raise HTTPException(status_code=422, detail=problem)
         values["llm_model"] = body.llm_model
     # key_source can be explicitly cleared by passing empty string → store as None
     if "llm_key_source" in body.model_fields_set:

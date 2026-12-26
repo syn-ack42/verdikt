@@ -140,7 +140,7 @@ export default function AdminModels() {
 
   const openEdit = (m: ModelCatalogEntry) => {
     setEditing(m)
-    setEditForm({ type: m.type, domain: m.domain, display_name: m.display_name, description: m.description })
+    setEditForm({ type: m.type, domain: m.domain, display_name: m.display_name, description: m.description, single_image: m.single_image ?? false })
   }
 
   const q = search.trim().toLowerCase()
@@ -410,6 +410,7 @@ export default function AdminModels() {
             <div style={{ display: 'grid', gridTemplateColumns: GRID_COLS, gap: 8, padding: '10px 14px 4px', alignItems: 'center' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                 <span style={{ fontWeight: 500, fontSize: 13, wordBreak: 'break-word' }}>{m.display_name}</span>
+                {m.single_image && <span title="Accepts one image per request. Can't be used for image projects."><Badge label="One image only" color="#c00" /></span>}
               </div>
               <span><Badge label={TYPE_LABELS[m.type] ?? m.type} color={m.type === 'llm' ? '#6b7de0' : '#059669'} /></span>
               <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{DOMAIN_LABELS[m.domain] ?? m.domain}</span>
@@ -434,7 +435,9 @@ export default function AdminModels() {
               </span>
               <span>
                 {m.type === 'llm' && (
-                  m.is_default
+                  m.single_image && m.domain === 'image'
+                    ? <span title="Can't be the default for image projects" style={{ fontSize: 11, color: 'var(--text-muted)' }}>{m.is_default ? 'Not usable' : '—'}</span>
+                    : m.is_default
                     ? <span style={{ fontSize: 11, color: '#c08020', fontWeight: 600 }}>★ Default</span>
                     : m.enabled
                       ? <button onClick={() => update.mutate({ id: m.id, body: { is_default: true } })} style={{ padding: '3px 8px', fontSize: 11, borderRadius: 3, border: '1px solid var(--border)', background: 'none', cursor: 'pointer', color: 'var(--text-muted)' }}>Set</button>
@@ -555,6 +558,18 @@ export default function AdminModels() {
               <option value="text">Text</option>
               <option value="image">Image</option>
             </select>
+
+            {editForm.type === 'llm' && editForm.domain !== 'text' && (
+              <label style={{ display: 'block', fontSize: 12, marginBottom: 12 }}>
+                <input
+                  type="checkbox"
+                  checked={editForm.single_image ?? false}
+                  onChange={e => setEditForm(f => ({ ...f, single_image: e.target.checked }))}
+                  style={{ marginRight: 6, verticalAlign: 'middle' }}
+                />
+                Accepts only one image per request (can't be used for image projects)
+              </label>
+            )}
 
             <label style={{ display: 'block', fontSize: 12, marginBottom: 4 }}>Description / notes</label>
             <textarea

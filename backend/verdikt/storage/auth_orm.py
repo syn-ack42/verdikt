@@ -101,4 +101,6 @@ class ModelCatalogRow(AuthBase):
     input_cost_usd_per_mtok: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     output_cost_usd_per_mtok: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     privacy: Mapped[Optional[str]] = mapped_column(String, nullable=True)  # "private" | "anonymized" | null (Ollama/local)
+    # Accepts only one image per request. Such a model can't build image profiles, which compare several.
+    single_image: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
     synced_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)

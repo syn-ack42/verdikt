@@ -1236,11 +1236,12 @@ def catalog_client(mem_engine, auth_engine, tmp_path):
 
 
 def _seed_model(auth_engine, model_id: str, type_: str, domain: str,
-                enabled: bool = True, is_default: bool = False) -> None:
+                enabled: bool = True, is_default: bool = False, single_image: bool = False,
+                source: str = "ollama") -> None:
     with Session(auth_engine) as s:
         s.add(ModelCatalogRow(
-            id=model_id, source="ollama", type=type_, domain=domain,
-            enabled=enabled, is_default=is_default,
+            id=model_id, source=source, type=type_, domain=domain,
+            enabled=enabled, is_default=is_default, single_image=single_image,
             display_name=model_id, description="",
         ))
         s.commit()
@@ -1326,3 +1327,110 @@ def test_admin_disable_model_clears_default(catalog_client, auth_engine):
     with Session(auth_engine) as s:
         row = s.get(ModelCatalogRow, "m:7b")
         assert row.is_default is False
+
+
+# ── Models limited to one image per request ───────────────────────────────────
+
+def test_single_image_default_is_not_replaced_by_a_hosted_model(catalog_client, auth_engine):
+    _seed_model(auth_engine, "mllama", "llm", "image", is_default=True, single_image=True)
+    _seed_model(auth_engine, "hosted", "llm", "any", is_default=True, source="venice")
+
+    data = catalog_client.get("/api/models/defaults").json()["llm_by_domain"]
+    assert data == {"text": "hosted", "image": None}
+
+
+def test_single_image_model_as_any_default_serves_text_only(catalog_client, auth_engine):
+    _seed_model(auth_engine, "mllama", "llm", "any", is_default=True, single_image=True)
+
+    assert catalog_client.get("/api/models/defaults").json()["llm_by_domain"] == {"text": "mllama", "image": None}
+    assert catalog_client.get("/api/models/domain-availability").json() == {"text": True, "image": False}
+
+
+def test_single_image_model_cannot_become_image_default(catalog_client, auth_engine):
+    _seed_model(auth_engine, "mllama", "llm", "image", single_image=True)
+    _seed_model(auth_engine, "good", "llm", "image", is_default=True)
+
+    resp = catalog_client.patch("/api/admin/models/mllama", json={"is_default": True})
+    assert resp.status_code == 422
+    assert catalog_client.get("/api/models/defaults").json()["llm_by_domain"]["image"] == "good"
+
+
+def test_single_image_flag_is_listed_and_editable(catalog_client, auth_engine):
+    _seed_model(auth_engine, "m", "llm", "image")
+    assert catalog_client.patch("/api/admin/models/m", json={"single_image": True}).json()["single_image"] is True
+    assert catalog_client.get("/api/models", params={"domain": "image"}).json()[0]["single_image"] is True
+
+
+def test_single_image_model_is_refused_for_image_projects(catalog_client, auth_engine):
+    _seed_model(auth_engine, "mllama", "llm", "any", single_image=True)
+    _seed_model(auth_engine, "good", "llm", "image")
+
+    def create(domain: str, model: str):
+        return catalog_client.post("/api/projects", json={"name": "P", "domain": domain, "llm_model": model})
+
+    resp = create("image", "mllama")
+    assert resp.status_code == 422
+    assert "only one image per request" in resp.json()["detail"]
+    assert create("text", "mllama").status_code == 201
+
+    pid = create("image", "good").json()["id"]
+    assert catalog_client.put(f"/api/projects/{pid}", json={"llm_model": "mllama"}).status_code == 422
+
+
+@pytest.mark.parametrize("path", ["crystallise", "crystallise/stream"])
+def test_existing_project_with_single_image_model(catalog_client, auth_engine, mem_engine, path):
+    from verdikt.core.models import Rating
+    from verdikt.storage.sqlite import SQLiteRatingStore
+
+    pid = catalog_client.post("/api/projects", json={
+        "name": "P", "domain": "image", "llm_model": "mllama", "crystallisation_threshold": 1,
+    }).json()["id"]
+    _seed_model(auth_engine, "mllama", "llm", "image", single_image=True)
+    with Session(mem_engine) as s:
+        SQLiteRatingStore(s).save(Rating(project_id=pid, chunk_id="c", material_item_id="m", dimension_scores={"D": 3}))
+        s.commit()
+
+    # Other settings can still be saved, but building a profile fails up front
+    assert catalog_client.put(f"/api/projects/{pid}", json={"name": "New", "llm_model": "mllama"}).status_code == 200
+    resp = catalog_client.post(f"/api/projects/{pid}/profile/{path}")
+    assert resp.status_code == 422
+    assert "only one image per request" in resp.json()["detail"]
+    assert catalog_client.get(f"/api/projects/{pid}/profile/crystallise/status").json()["running"] is False
+
+
+def test_sync_detects_single_image_models(catalog_client, auth_engine, monkeypatch):
+    import sys
+    from types import SimpleNamespace as NS
+
+    _seed_model(auth_engine, "llama3.2-vision:latest", "llm", "image")
+    _seed_model(auth_engine, "by-hand", "llm", "image", single_image=True)
+    families = {"llama3.2-vision:latest": ["mllama"], "minicpm-v:latest": ["qwen2", "clip"], "by-hand": ["clip"]}
+    listed = NS(models=[
+        NS(model=n, size=1, details=NS(families=f, parameter_size="8B", quantization_level="Q4")) for n, f in families.items()
+    ])
+    client = NS(list=lambda: listed, show=lambda _n: NS(modelinfo={}, capabilities=["vision"]))
+    monkeypatch.setitem(sys.modules, "ollama", NS(Client=lambda **_k: client))
+
+    synced = {m["id"]: m["single_image"] for m in catalog_client.post("/api/admin/models/sync").json()}
+    assert synced == {"llama3.2-vision:latest": True, "minicpm-v:latest": False, "by-hand": True}
+
+
+def test_migration_flags_the_known_model(tmp_path):
+    from sqlalchemy import text
+
+    from verdikt.api.deps import _migrate_auth_db
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'auth.db'}")
+    AuthBase.metadata.create_all(engine)
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE model_catalog DROP COLUMN single_image"))
+        for model in ("llama3.2-vision:latest", "minicpm-v:latest"):
+            conn.execute(text(
+                "INSERT INTO model_catalog (id, source, type, domain, enabled, display_name, description, is_default) "
+                "VALUES (:id, 'ollama', 'llm', 'image', 1, :id, '', 0)"
+            ), {"id": model})
+    _migrate_auth_db(engine)
+    _migrate_auth_db(engine)  # must be repeatable
+    with Session(engine) as s:
+        assert s.get(ModelCatalogRow, "llama3.2-vision:latest").single_image is True
+        assert s.get(ModelCatalogRow, "minicpm-v:latest").single_image is False
