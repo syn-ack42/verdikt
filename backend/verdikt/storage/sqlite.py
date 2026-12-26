@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable, Iterator
+from datetime import datetime, timezone
+from uuid import uuid4
 
 import random as _random
 
@@ -12,7 +15,7 @@ from verdikt.core.models import (
     PluginConfig, PreferenceProfile, Project, Rating, RatingDimension,
 )
 from verdikt.storage.base import ChunkStore, MaterialStore, PluginConfigStore, ProfileStore, ProjectStore, RatingStore
-from verdikt.storage.orm import ChunkRow, DiscoveryRatingRow, MaterialItemRow, PluginBatchStateRow, PluginConfigRow, PreferenceProfileRow, ProjectRow, RatingRow
+from verdikt.storage.orm import ChunkRow, DiscoveryRatingRow, IgnoredSourceRow, MaterialItemRow, PluginBatchStateRow, PluginConfigRow, PreferenceProfileRow, ProjectRow, RatingRow
 
 
 class SQLiteProjectStore(ProjectStore):
@@ -863,6 +866,73 @@ class SQLitePluginBatchStateStore:
         if row:
             self._s.delete(row)
             self._s.flush()
+
+
+class SQLiteIgnoredSourceStore:
+    """Deleted works that plugin ingests must skip, identified by plugin + source path."""
+
+    def __init__(self, session: Session) -> None:
+        self._s = session
+
+    def add_works(self, project_id: str, item_ids: list[str]) -> None:
+        """Remember works by ID. Must run before the works are deleted."""
+        for item_id in item_ids:
+            row = self._s.execute(
+                select(
+                    MaterialItemRow.source_plugin, MaterialItemRow.source_path,
+                    MaterialItemRow.work_title, MaterialItemRow.content_hash,
+                ).where(MaterialItemRow.id == item_id, MaterialItemRow.project_id == project_id)
+            ).one_or_none()
+            if row is None or not row.source_path:
+                continue
+            self._s.execute(sql_delete(IgnoredSourceRow).where(
+                IgnoredSourceRow.project_id == project_id,
+                IgnoredSourceRow.source_plugin == row.source_plugin,
+                IgnoredSourceRow.source_path == row.source_path,
+            ))
+            self._s.add(IgnoredSourceRow(
+                id=str(uuid4()),
+                project_id=project_id,
+                source_plugin=row.source_plugin,
+                source_path=row.source_path,
+                work_title=row.work_title,
+                content_hash=row.content_hash,
+                ignored_at=datetime.now(timezone.utc),
+            ))
+            self._s.flush()
+
+    def list_by_project(self, project_id: str) -> list[IgnoredSourceRow]:
+        return list(self._s.execute(
+            select(IgnoredSourceRow)
+            .where(IgnoredSourceRow.project_id == project_id)
+            .order_by(IgnoredSourceRow.ignored_at.desc(), IgnoredSourceRow.work_title)
+        ).scalars())
+
+    def hashes(self, project_id: str, source_plugin: str) -> dict[str, str | None]:
+        """Return {source_path: content_hash} of everything ignored for a plugin."""
+        rows = self._s.execute(
+            select(IgnoredSourceRow.source_path, IgnoredSourceRow.content_hash).where(
+                IgnoredSourceRow.project_id == project_id,
+                IgnoredSourceRow.source_plugin == source_plugin,
+            )
+        ).all()
+        return {r.source_path: r.content_hash for r in rows}
+
+    def without_ignored(
+        self, project_id: str, source_plugin: str, items: Iterable[MaterialItem]
+    ) -> Iterator[MaterialItem]:
+        """Drop ignored items from a plugin's output, lazily."""
+        ignored = self.hashes(project_id, source_plugin)
+        return (i for i in items if i.source_path not in ignored)
+
+    def delete(self, project_id: str, ignored_id: str | None = None) -> int:
+        """Forget one entry, or all of a project's entries. Returns the number removed."""
+        q = sql_delete(IgnoredSourceRow).where(IgnoredSourceRow.project_id == project_id)
+        if ignored_id is not None:
+            q = q.where(IgnoredSourceRow.id == ignored_id)
+        count = self._s.execute(q).rowcount
+        self._s.flush()
+        return count
 
 
 class SQLiteDiscoveryRatingStore:

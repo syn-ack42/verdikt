@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import logging
 import re
@@ -81,7 +82,7 @@ def _friendly_error(exc: Exception, source: str) -> str:
     return f"Unexpected error: {msg}"
 
 
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -93,9 +94,11 @@ from verdikt.plugins.storage import StoragePlugin
 from verdikt.plugins.registry import get_plugin
 from verdikt.storage.chroma import ChromaVectorStore
 from verdikt.storage.files import StorageBackend
-from verdikt.storage.sqlite import SQLiteChunkStore, SQLiteDiscoveryRatingStore, SQLiteMaterialStore, SQLitePluginConfigStore, SQLiteProjectStore, SQLiteRatingStore
+from verdikt.storage.sqlite import SQLiteChunkStore, SQLiteDiscoveryRatingStore, SQLiteIgnoredSourceStore, SQLiteMaterialStore, SQLitePluginConfigStore, SQLiteProjectStore, SQLiteRatingStore
 
 router = APIRouter(prefix="/api/projects/{project_id}/works", tags=["works"])
+
+_THUMBNAIL_PX = 192  # shown at up to 64 CSS px, sharp on 3x displays
 
 
 def _work_response(item: MaterialItem) -> dict:
@@ -504,6 +507,7 @@ def _run_plugin_ingest(
     store: SQLiteMaterialStore,
     backend: StorageBackend | None = None,
     domain: str = "text",
+    ignored_store: SQLiteIgnoredSourceStore | None = None,
 ) -> tuple[int, int, int]:
     try:
         cls = get_plugin(plugin_name)
@@ -512,7 +516,10 @@ def _run_plugin_ingest(
     full_config = _enrich_config(plugin_name, config, backend, domain) if backend else config
     plugin = _get_cached_plugin(cls, plugin_name, full_config)
     added = updated = skipped = 0
-    for item in plugin.fetch(project_id):
+    items = plugin.fetch(project_id)
+    if ignored_store:
+        items = ignored_store.without_ignored(project_id, plugin_name, items)
+    for item in items:
         existing = (
             store.get_by_source(project_id, item.source_plugin, item.source_path)
             if item.source_path else None
@@ -552,7 +559,7 @@ def ingest_from_plugin(
     if saved_cfg is None:
         raise HTTPException(status_code=422, detail="No plugin config found. Provide config in request body.")
 
-    added, updated, skipped = _run_plugin_ingest(proj.id, body.plugin_name, saved_cfg.config, mat_store, backend, getattr(proj.domain, "value", proj.domain))
+    added, updated, skipped = _run_plugin_ingest(proj.id, body.plugin_name, saved_cfg.config, mat_store, backend, getattr(proj.domain, "value", proj.domain), SQLiteIgnoredSourceStore(session))
     session.commit()
     return {"added": added, "updated": updated, "skipped": skipped}
 
@@ -601,7 +608,8 @@ def ingest_from_plugin_stream(
             existing_items = mat_store.list_by_source_plugin(proj.id, body.plugin_name)
             by_work_id = {i.plugin_metadata["work_id"]: i for i in existing_items if i.plugin_metadata.get("work_id")}
             by_source = {i.source_path: i for i in existing_items if i.source_path}
-            for item in plugin.fetch(proj.id):
+            ignored_store = SQLiteIgnoredSourceStore(session)
+            for item in ignored_store.without_ignored(proj.id, body.plugin_name, plugin.fetch(proj.id)):
                 wid = item.plugin_metadata.get("work_id")
                 existing = by_work_id.get(wid) if wid else (by_source.get(item.source_path) if item.source_path else None)
                 label = item.work_title or item.source_path or wid or ""
@@ -729,7 +737,8 @@ def update_from_plugin_stream(
             new_ids = plugin.get_new_work_ids(set(work_ids))
             if new_ids:
                 log.info("update-plugin stream: discovering %d new items", len(new_ids))
-                for item in plugin.fetch_by_ids(proj.id, new_ids):
+                new_items = plugin.fetch_by_ids(proj.id, new_ids)
+                for item in SQLiteIgnoredSourceStore(session).without_ignored(proj.id, cfg.plugin_name, new_items):
                     wid = item.plugin_metadata.get("work_id")
                     label = item.work_title or item.source_path or wid
                     mat_store.save(item)
@@ -767,6 +776,44 @@ def get_chunk_content(
     if isinstance(chunk.content, bytes):
         return {"content": base64.b64encode(chunk.content).decode(), "domain": "image"}
     return {"content": chunk.content, "domain": "text"}
+
+
+@router.get("/{item_id}/thumbnail")
+def get_work_thumbnail(project_id: str, item_id: str, session: Session = Depends(get_session)) -> Response:
+    """Small JPEG preview of an image work, by material item ID."""
+    from PIL import Image, ImageOps
+    from verdikt.storage.orm import ChunkRow, MaterialItemRow
+
+    row = (
+        session.query(MaterialItemRow.content)
+        .filter(
+            MaterialItemRow.id == item_id,
+            MaterialItemRow.project_id == project_id,
+            MaterialItemRow.domain == Domain.IMAGE.value,
+        )
+        .one_or_none()
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="Image not found")
+    content = row.content
+    if not content:
+        # Remote plugins may store the bytes only on the chunk
+        chunk = session.query(ChunkRow.content).filter(ChunkRow.material_item_id == item_id).first()
+        content = chunk.content if chunk else None
+    if not content:
+        raise HTTPException(status_code=404, detail="Image content is not stored yet")
+    try:
+        img = Image.open(io.BytesIO(content))
+        img.draft("RGB", (_THUMBNAIL_PX, _THUMBNAIL_PX))  # decode large JPEGs at reduced size
+        img = ImageOps.exif_transpose(img).convert("RGB")
+        img.thumbnail((_THUMBNAIL_PX, _THUMBNAIL_PX))
+        out = io.BytesIO()
+        img.save(out, "JPEG", quality=80)
+    except Exception:
+        log.warning("thumbnail: cannot decode image for item %s", item_id)
+        raise HTTPException(status_code=404, detail="Image cannot be decoded")
+    # no-store: content is encrypted at rest, so keep it out of the browser's disk cache
+    return Response(out.getvalue(), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
 @router.get("/{work_ref}/detail")
@@ -894,10 +941,15 @@ def get_work_chunks(
     return result
 
 
-def _delete_items(session: Session, user_id: str, project_id: str, item_ids: list[str]) -> None:
-    """Delete works with their chunks, embeddings and ratings. Commits once at the end."""
+def _delete_items(session: Session, user_id: str, project_id: str, item_ids: list[str], remember: bool) -> None:
+    """Delete works with their chunks, embeddings and ratings. Commits once at the end.
+
+    With remember, later plugin ingests skip these works.
+    """
     from verdikt.storage.orm import ChunkRow
 
+    if remember:
+        SQLiteIgnoredSourceStore(session).add_works(project_id, item_ids)
     vector_store = ChromaVectorStore(get_cached_chroma_client(user_id), f"project_{project_id}")
     mat_store = SQLiteMaterialStore(session)
     chunk_store = SQLiteChunkStore(session)
@@ -916,6 +968,7 @@ def _delete_items(session: Session, user_id: str, project_id: str, item_ids: lis
 
 class BulkDeleteRequest(BaseModel):
     ids: list[str] = Field(min_length=1, max_length=5000)
+    remember: bool = False
 
 
 @router.post("/bulk-delete")
@@ -934,14 +987,41 @@ def bulk_delete_works(
     }
     item_ids = [i for i in dict.fromkeys(body.ids) if i in in_project]
     if item_ids:
-        _delete_items(session, user.id, proj.id, item_ids)
+        _delete_items(session, user.id, proj.id, item_ids, body.remember)
     return {"deleted": len(item_ids)}
 
 
+@router.get("/ignored")
+def list_ignored(project_id: str, session: Session = Depends(get_session)) -> list[dict]:
+    """Deleted works that plugin ingests skip."""
+    proj = _get_project_or_404(project_id, session)
+    return [
+        {
+            "id": r.id,
+            "source_plugin": r.source_plugin,
+            "source_path": r.source_path,
+            "work_title": r.work_title,
+            "ignored_at": r.ignored_at.isoformat(),
+        }
+        for r in SQLiteIgnoredSourceStore(session).list_by_project(proj.id)
+    ]
+
+
+@router.delete("/ignored")
+def forget_ignored(project_id: str, id: str | None = None, session: Session = Depends(get_session)) -> dict:
+    """Let one deleted work (or, without id, all of them) be ingested again."""
+    proj = _get_project_or_404(project_id, session)
+    count = SQLiteIgnoredSourceStore(session).delete(proj.id, id)
+    session.commit()
+    return {"forgotten": count}
+
+
+# Declared after /ignored, which it would otherwise capture
 @router.delete("/{work_ref}", status_code=204)
 def delete_work(
     project_id: str,
     work_ref: str,
+    remember: bool = False,
     user: AuthenticatedUser = Depends(get_current_user),
     session: Session = Depends(get_session),
 ) -> None:
@@ -955,4 +1035,4 @@ def delete_work(
     if item is None:
         raise HTTPException(status_code=404, detail="Work not found")
 
-    _delete_items(session, user.id, proj.id, [item.id])
+    _delete_items(session, user.id, proj.id, [item.id], remember)

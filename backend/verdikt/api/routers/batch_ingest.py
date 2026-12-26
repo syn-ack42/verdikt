@@ -20,6 +20,7 @@ from verdikt.plugins.registry import get_plugin
 from verdikt.storage.chroma import ChromaVectorStore
 from verdikt.storage.sqlite import (
     SQLiteChunkStore,
+    SQLiteIgnoredSourceStore,
     SQLiteMaterialStore,
     SQLitePluginBatchStateStore,
     SQLitePluginConfigStore,
@@ -172,6 +173,9 @@ def start_batch_stream(
 
         # Pre-load existing hashes so ingest_batch can skip re-downloading unchanged content
         existing_hashes = mat_store.list_source_hashes(project_id, plugin_name)
+        # Same for works the user deleted for good; they are dropped after each fetch
+        ignored = SQLiteIgnoredSourceStore(session).hashes(project_id, plugin_name)
+        existing_hashes = {**{path: h for path, h in ignored.items() if h}, **existing_hashes}
 
         batch_num = 0
         total_added = total_updated = total_unchanged = 0
@@ -187,6 +191,7 @@ def start_batch_stream(
                 session.commit()
                 return
 
+            items = [i for i in items if i.source_path not in ignored]
             batch_num += 1
             batch_added = batch_updated = batch_unchanged = 0
             yield _sse({"type": "batch_start", "batch": batch_num})

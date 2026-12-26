@@ -1,5 +1,5 @@
 import type {
-  AIRatingStatus, AppConfig, BatchIngestEvent, BatchIngestStatus, CrystalliseStatus, DiscoveryStatus, IngestResult, LLMCallEvent, ModelCatalogEntry, NextChunkResponse, PipelineResult, PipelineStreamEvent,
+  AIRatingStatus, AppConfig, BatchIngestEvent, BatchIngestStatus, CrystalliseStatus, DiscoveryStatus, IgnoredSource, IngestResult, LLMCallEvent, ModelCatalogEntry, NextChunkResponse, PipelineResult, PipelineStreamEvent,
   PluginConfig, PluginConfigMap, PluginIngestEvent, PluginInfo, PreferenceProfile, Project, ProjectDefaults, RatedChunksResponse, RatingCounts, Rating, SiteSettings, StorageListing,
   TokenGrant, UpdatePluginEvent, UpdatePluginStatus, UsageSummary, User, WorkChunk, WorkDetail, WritebackResult, WorksListResponse,
 } from './types'
@@ -159,10 +159,18 @@ export const api = {
       req<WorkDetail>('GET', `/projects/${projectId}/works/${encodeURIComponent(ref)}/detail`),
     chunks: (projectId: string, ref: string) =>
       req<WorkChunk[]>('GET', `/projects/${projectId}/works/${encodeURIComponent(ref)}/chunks`),
-    delete: (projectId: string, ref: string) =>
-      req<void>('DELETE', `/projects/${projectId}/works/${encodeURIComponent(ref)}`),
-    bulkDelete: (projectId: string, ids: string[]) =>
-      req<{ deleted: number }>('POST', `/projects/${projectId}/works/bulk-delete`, { ids }),
+    thumbnailUrl: (projectId: string, itemId: string) =>
+      `${BASE}/projects/${projectId}/works/${encodeURIComponent(itemId)}/thumbnail`,
+    /** With remember, later plugin ingests skip the deleted works. */
+    delete: (projectId: string, ref: string, remember: boolean) =>
+      req<void>('DELETE', `/projects/${projectId}/works/${encodeURIComponent(ref)}?remember=${remember}`),
+    bulkDelete: (projectId: string, ids: string[], remember: boolean) =>
+      req<{ deleted: number }>('POST', `/projects/${projectId}/works/bulk-delete`, { ids, remember }),
+    listIgnored: (projectId: string) =>
+      req<IgnoredSource[]>('GET', `/projects/${projectId}/works/ignored`),
+    /** Without an ID, forgets all of them. */
+    forgetIgnored: (projectId: string, id?: string) =>
+      req<{ forgotten: number }>('DELETE', `/projects/${projectId}/works/ignored${id ? `?id=${encodeURIComponent(id)}` : ''}`),
     getPluginConfig: (projectId: string) =>
       req<PluginConfigMap>('GET', `/projects/${projectId}/works/plugin-config`),
     savePluginConfig: (projectId: string, pluginName: string, config: Record<string, unknown>) =>

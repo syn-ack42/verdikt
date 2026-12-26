@@ -9,7 +9,7 @@ from typing import Annotated
 from verdikt.api.deps import get_cached_chroma_client, get_config, get_current_user, get_session
 from verdikt.core.user_models import AuthenticatedUser
 from verdikt.core.models import Domain, Project, RatingDimension
-from verdikt.storage.sqlite import SQLiteChunkStore, SQLiteMaterialStore, SQLiteProfileStore, SQLiteProjectStore, SQLiteRatingStore
+from verdikt.storage.sqlite import SQLiteChunkStore, SQLiteIgnoredSourceStore, SQLiteMaterialStore, SQLiteProfileStore, SQLiteProjectStore, SQLiteRatingStore
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
@@ -267,5 +267,6 @@ def delete_project(
     except Exception:
         pass
 
+    SQLiteIgnoredSourceStore(session).delete(proj.id)
     store.delete(proj.id)
     session.commit()

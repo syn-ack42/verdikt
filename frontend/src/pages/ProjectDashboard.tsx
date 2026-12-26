@@ -5,6 +5,8 @@ import { api } from '../api/client'
 import ProjectSettingsDialog from '../components/ProjectSettingsDialog'
 import PluginIngestDialog from '../components/PluginIngestDialog'
 import WorkDetailModal from '../components/WorkDetailModal'
+import DeleteWorksDialog from '../components/DeleteWorksDialog'
+import IgnoredWorksDialog from '../components/IgnoredWorksDialog'
 import RatedChunksModal from '../components/RatedChunksModal'
 import { useIsMobile } from '../hooks/useIsMobile'
 import type { AIRatingStatus, BatchIngestEvent, PipelineStreamEvent, PluginIngestEvent, UpdatePluginEvent } from '../api/types'
@@ -82,6 +84,14 @@ function WorkCheckbox({ checked, label }: { checked: boolean; label: string }) {
   return <input type="checkbox" checked={checked} readOnly aria-label={`Select ${label}`} style={{ margin: '0 6px 0 0', verticalAlign: 'middle', cursor: 'pointer' }} />
 }
 
+/** Decorative: the title next to it names the work. Falls back to an empty box if there is no image. */
+function WorkThumbnail({ projectId, itemId, size }: { projectId: string; itemId: string; size: number }) {
+  const [failed, setFailed] = useState(false)
+  const box = { width: size, height: size, borderRadius: 4, flexShrink: 0, background: 'var(--surface)' }
+  if (failed) return <div style={box} />
+  return <img src={api.works.thumbnailUrl(projectId, itemId)} alt="" loading="lazy" onError={() => setFailed(true)} style={{ ...box, objectFit: 'cover', display: 'block' }} />
+}
+
 export default function ProjectDashboard() {
   const { projectId } = useParams<{ projectId: string }>()!
   const navigate = useNavigate()
@@ -141,6 +151,9 @@ export default function ProjectDashboard() {
   const [selecting, setSelecting] = useState(false)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const lastClickedRef = useRef<string | null>(null)
+  // What the delete dialog is asking about: the selection, or the work open in the detail view
+  const [deleteTarget, setDeleteTarget] = useState<'selection' | { ref: string } | null>(null)
+  const [showIgnored, setShowIgnored] = useState(false)
 
   // AI rating state
   const [aiRatingStarting, setAiRatingStarting] = useState(false)
@@ -203,8 +216,15 @@ export default function ProjectDashboard() {
     refetchInterval: (query) => query.state.data?.analysis?.running ? 2000 : false,
   })
 
+  const { data: ignoredWorks } = useQuery({
+    queryKey: ['ignored-works', projectId],
+    queryFn: () => api.works.listIgnored(projectId!),
+    enabled: !!projectId,
+  })
+
   const onWorksDeleted = () => {
-    for (const key of ['works', 'rating-counts', 'discovery-status', 'ai-rating-status']) {
+    setDeleteTarget(null)
+    for (const key of ['works', 'ignored-works', 'rating-counts', 'discovery-status', 'ai-rating-status']) {
       qc.invalidateQueries({ queryKey: [key, projectId] })
     }
     // Keyed by work number, which is reused once the highest-numbered work is deleted
@@ -213,8 +233,8 @@ export default function ProjectDashboard() {
   }
 
   const removeWork = useMutation({
-    mutationFn: (ref: string) => api.works.delete(projectId!, ref),
-    onSuccess: onWorksDeleted,
+    mutationFn: ({ ref, remember }: { ref: string; remember: boolean }) => api.works.delete(projectId!, ref, remember),
+    onSuccess: () => { setDetailWorkRef(null); setSearchParams({}, { replace: true }); onWorksDeleted() },
   })
 
   const stopSelecting = () => {
@@ -224,7 +244,7 @@ export default function ProjectDashboard() {
   }
 
   const bulkDelete = useMutation({
-    mutationFn: (ids: string[]) => api.works.bulkDelete(projectId!, ids),
+    mutationFn: ({ ids, remember }: { ids: string[]; remember: boolean }) => api.works.bulkDelete(projectId!, ids, remember),
     onSuccess: () => { stopSelecting(); onWorksDeleted() },
   })
 
@@ -256,15 +276,6 @@ export default function ProjectDashboard() {
     return next
   })
   const selectedElsewhere = selectedIds.size - works.filter(w => selectedIds.has(w.id)).length
-
-  const confirmBulkDelete = () => {
-    const n = selectedIds.size
-    const hidden = selectedElsewhere > 0 ? `\n\n${selectedElsewhere} of them ${selectedElsewhere === 1 ? 'is' : 'are'} not shown on this page.` : ''
-    if (confirm(`Delete ${n} work${n === 1 ? '' : 's'}? Associated chunks and ratings will also be deleted. This cannot be undone.${hidden}\n\nThe originals at the source are kept, so using Ingest or Update on the same source can bring them back.`)) {
-      bulkDelete.mutate([...selectedIds])
-    }
-  }
-
 
   // Check server for background update status; only poll while a job is actually running
   const { data: updateStatus, refetch: refetchUpdateStatus } = useQuery({
@@ -964,7 +975,7 @@ export default function ProjectDashboard() {
             </button>
             {(works.length > 0 || selecting) && (
               <button
-                onClick={() => { bulkDelete.reset(); if (selecting) stopSelecting(); else setSelecting(true) }}
+                onClick={() => { if (selecting) stopSelecting(); else setSelecting(true) }}
                 disabled={bulkDelete.isPending}
                 style={{ fontSize: 12, padding: '3px 8px', borderRadius: 4, border: '1px solid var(--border)', background: 'none', color: 'var(--text)', cursor: 'pointer' }}
               >
@@ -985,15 +996,14 @@ export default function ProjectDashboard() {
             {selectedIds.size} selected{selectedElsewhere > 0 && ` (${selectedElsewhere} not shown)`}
           </span>
           <button
-            onClick={confirmBulkDelete}
+            onClick={() => { bulkDelete.reset(); setDeleteTarget('selection') }}
             disabled={selectedIds.size === 0 || bulkDelete.isPending || worksBusy}
             title={worksBusy ? 'Wait until ingest, processing or AI rating has finished' : undefined}
             style={{ marginLeft: 'auto', background: 'none', border: '1px solid #c00', color: '#c00', borderRadius: 4, padding: '4px 12px', fontSize: 13, cursor: 'pointer', opacity: selectedIds.size === 0 || bulkDelete.isPending || worksBusy ? 0.5 : 1 }}
           >
-            {bulkDelete.isPending ? 'Deleting…' : 'Delete selected'}
+            Delete selected
           </button>
           {worksBusy && <span style={{ width: '100%', fontSize: 12, color: 'var(--text-muted)' }}>Deleting is available once ingest, processing or AI rating has finished.</span>}
-          {bulkDelete.isError && <span style={{ width: '100%', color: '#c00' }}>Delete failed: {bulkDelete.error.message}</span>}
         </div>
       )}
 
@@ -1033,6 +1043,7 @@ export default function ProjectDashboard() {
                 onMouseLeave={e => (e.currentTarget.style.background = '')}
               >
                 {selecting && <WorkCheckbox checked={isSelected} label={w.work_title ?? `#${w.project_seq}`} />}
+                {w.domain === 'image' && <WorkThumbnail projectId={projectId!} itemId={w.id} size={64} />}
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
                     <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>#{w.project_seq}</span>
@@ -1161,6 +1172,9 @@ export default function ProjectDashboard() {
                       onClick={openDetail}
                       style={{ padding: '8px 10px 8px 8px', overflow: 'hidden', cursor: 'pointer' }}
                     >
+                      <div style={{ display: 'flex', gap: 10 }}>
+                      {w.domain === 'image' && <WorkThumbnail projectId={projectId!} itemId={w.id} size={56} />}
+                      <div style={{ minWidth: 0 }}>
                       <div
                         title={w.work_title ?? w.source_path?.split('/').pop() ?? w.id}
                         style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 500, fontSize: 13 }}
@@ -1179,6 +1193,8 @@ export default function ProjectDashboard() {
                       </div>
                       <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
                         {w.ingested_at.slice(0, 10)}
+                      </div>
+                      </div>
                       </div>
                     </td>
                     {project.rating_dimensions.map(d => {
@@ -1249,6 +1265,15 @@ export default function ProjectDashboard() {
         </div>
       )}
 
+      {(ignoredWorks?.length ?? 0) > 0 && (
+        <button
+          onClick={() => setShowIgnored(true)}
+          style={{ marginTop: 10, padding: 0, background: 'none', border: 'none', color: 'var(--text-muted)', fontSize: 12, textDecoration: 'underline', cursor: 'pointer' }}
+        >
+          {ignoredWorks!.length} deleted work{ignoredWorks!.length === 1 ? '' : 's'} skipped on ingest
+        </button>
+      )}
+
       {worksTotal > WORKS_PAGE_SIZE && (
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 10, fontSize: 13, color: 'var(--text-muted)' }}>
           <button
@@ -1298,8 +1323,26 @@ export default function ProjectDashboard() {
           workRef={detailWorkRef}
           dimensions={project.rating_dimensions}
           onClose={() => { setDetailWorkRef(null); setSearchParams({}, { replace: true }) }}
-          onRemove={ref => { removeWork.mutate(String(ref)); setDetailWorkRef(null); setSearchParams({}, { replace: true }) }}
+          onRemove={ref => { removeWork.reset(); setDeleteTarget({ ref: String(ref) }) }}
         />
+      )}
+
+      {deleteTarget !== null && (
+        <DeleteWorksDialog
+          count={deleteTarget === 'selection' ? selectedIds.size : 1}
+          hiddenCount={deleteTarget === 'selection' ? selectedElsewhere : 0}
+          pending={bulkDelete.isPending || removeWork.isPending}
+          error={(deleteTarget === 'selection' ? bulkDelete.error : removeWork.error)?.message ?? null}
+          onConfirm={remember => {
+            if (deleteTarget === 'selection') bulkDelete.mutate({ ids: [...selectedIds], remember })
+            else removeWork.mutate({ ref: deleteTarget.ref, remember })
+          }}
+          onClose={() => setDeleteTarget(null)}
+        />
+      )}
+
+      {showIgnored && (
+        <IgnoredWorksDialog projectId={projectId!} ignored={ignoredWorks ?? []} onClose={() => setShowIgnored(false)} />
       )}
 
       {ratedChunksFilter !== null && (

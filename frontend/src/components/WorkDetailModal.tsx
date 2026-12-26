@@ -475,11 +475,7 @@ export default function WorkDetailModal({ projectId, workRef, dimensions, onClos
         {onRemove && (
           <div style={{ padding: '12px 20px', borderTop: '1px solid var(--border)', display: 'flex', justifyContent: 'flex-end' }}>
             <button
-              onClick={() => {
-                if (confirm('Remove this work? Associated chunks and ratings will also be deleted.')) {
-                  onRemove(workRef)
-                }
-              }}
+              onClick={() => onRemove(workRef)}
               style={{ background: 'none', border: '1px solid #c00', color: '#c00', borderRadius: 4, padding: '5px 14px', fontSize: 13, cursor: 'pointer' }}
             >
               Remove work

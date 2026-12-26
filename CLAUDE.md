@@ -354,7 +354,13 @@ In the work detail modal, each chunk block is collapsible: clicking the header (
 
 - `DELETE /api/projects/{id}/works/{ref}` (single) and `POST /api/projects/{id}/works/bulk-delete` (`{ids: [...]}` → `{deleted: N}`; IDs outside the project are ignored) share `_delete_items()` in `works.py`, which also removes chunks, embeddings, ratings and discovery ratings.
 - Bulk delete takes material item IDs, not `project_seq`: the highest sequence number is reused after deletion.
-- The source is untouched, so a later ingest or update re-adds deleted works.
+- Both take `remember` (default `false`; the UI asks). Remembered works go into `ignored_sources`, keyed by plugin + `source_path`, and every plugin ingest path skips them. Without it, a later ingest re-adds the work, as the source is untouched. New ingest paths must apply `SQLiteIgnoredSourceStore.without_ignored()`.
+- `GET /works/ignored` lists remembered deletions; `DELETE /works/ignored[?id=]` forgets one or all.
+- Ingesting explicit storage paths (`POST /works/ingest`) does not check the list.
+
+## Thumbnails
+
+`GET /api/projects/{id}/works/{item_id}/thumbnail` returns a 192 px JPEG for image works, built on request from the stored bytes. It is sent with `Cache-Control: no-store`, because content is encrypted at rest and must not end up in the browser's disk cache.
 
 ## Per-chunk AI rating
 
