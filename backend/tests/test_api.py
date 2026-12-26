@@ -387,6 +387,261 @@ def test_delete_work_removes_ratings(client, project_id, work_with_rating):
     assert not any(r["id"] == rating.id for r in resp.json())
 
 
+def _add_work(mem_engine, project_id: str, name: str) -> str:
+    """Insert a work with one chunk, a rating and a discovery rating. Returns its ID."""
+    from verdikt.core.models import DiscoveryRating, Rating
+    from verdikt.storage.sqlite import SQLiteDiscoveryRatingStore, SQLiteRatingStore
+
+    with Session(mem_engine) as s:
+        item = SQLiteMaterialStore(s).save(MaterialItem(
+            project_id=project_id, source_plugin="filedrop", source_path=f"/{name}",
+            work_title=name, content="Text.", domain=Domain.TEXT, content_type="text/plain",
+        ))
+        chunk = Chunk(project_id=project_id, material_item_id=item.id, content="Text.", position=0, size=1)
+        SQLiteChunkStore(s).save_many([chunk])
+        ids = {"project_id": project_id, "chunk_id": chunk.id, "material_item_id": item.id}
+        SQLiteRatingStore(s).save(Rating(**ids, dimension_scores={"Prose": 4.0}))
+        SQLiteDiscoveryRatingStore(s).save(DiscoveryRating(**ids, preference=1.0))
+        s.commit()
+        return item.id
+
+
+def _rows_per_table(mem_engine) -> dict[str, int]:
+    from verdikt.storage.orm import ChunkRow, DiscoveryRatingRow, MaterialItemRow, RatingRow
+
+    with Session(mem_engine) as s:
+        return {t.__tablename__: s.query(t).count() for t in (MaterialItemRow, ChunkRow, RatingRow, DiscoveryRatingRow)}
+
+
+def test_bulk_delete_removes_only_selected_works(client, project_id, mem_engine):
+    a, b, keep = (_add_work(mem_engine, project_id, n) for n in ("a", "b", "keep"))
+    resp = client.post(f"/api/projects/{project_id}/works/bulk-delete", json={"ids": [a, b, a, "unknown"]})
+    assert resp.status_code == 200
+    assert resp.json() == {"deleted": 2}
+    assert [w["id"] for w in client.get(f"/api/projects/{project_id}/works").json()["items"]] == [keep]
+    assert set(_rows_per_table(mem_engine).values()) == {1}
+
+
+def test_bulk_delete_removes_embeddings(client, project_id, mem_engine, monkeypatch):
+    from verdikt.api.routers import works
+
+    deleted: list[str] = []
+
+    class FakeVectorStore:
+        def __init__(self, _client, collection):
+            assert collection == f"project_{project_id}"
+
+        def delete_items(self, ids):
+            deleted.extend(ids)
+
+    monkeypatch.setattr(works, "ChromaVectorStore", FakeVectorStore)
+    a = _add_work(mem_engine, project_id, "a")
+    with Session(mem_engine) as s:
+        chunk_ids = [c.id for c in SQLiteChunkStore(s).list_by_material(a)]
+    client.post(f"/api/projects/{project_id}/works/bulk-delete", json={"ids": [a]})
+    assert deleted == chunk_ids
+
+
+def test_bulk_delete_ignores_other_projects(client, project_id, mem_engine):
+    other = client.post("/api/projects", json={"name": "Other", "domain": "text"}).json()["id"]
+    foreign = _add_work(mem_engine, other, "foreign")
+    resp = client.post(f"/api/projects/{project_id}/works/bulk-delete", json={"ids": [foreign]})
+    assert resp.json() == {"deleted": 0}
+    assert set(_rows_per_table(mem_engine).values()) == {1}
+
+
+def test_bulk_delete_rejects_empty_selection(client, project_id):
+    resp = client.post(f"/api/projects/{project_id}/works/bulk-delete", json={"ids": []})
+    assert resp.status_code == 422
+
+
+def test_bulk_delete_unknown_project(client):
+    resp = client.post("/api/projects/nonexistent/works/bulk-delete", json={"ids": ["x"]})
+    assert resp.status_code == 404
+
+
+def test_delete_work_removes_discovery_ratings(client, project_id, mem_engine):
+    _add_work(mem_engine, project_id, "a")
+    assert client.delete(f"/api/projects/{project_id}/works/1").status_code == 204
+    assert set(_rows_per_table(mem_engine).values()) == {0}
+
+
+# ── Remembered deletions ──────────────────────────────────────────────────────
+
+class _FakePlugin:
+    """Serves photos a, b and c, both streamed and as one batch."""
+
+    seen_hashes: dict | None = None
+
+    def __init__(self, _config):
+        pass
+
+    @classmethod
+    def config_schema(cls):
+        return {"title": "Fake"}
+
+    @classmethod
+    def supports_batched_ingest(cls):
+        return True
+
+    @classmethod
+    def supports_remote_content(cls):
+        return False
+
+    def fetch(self, project_id):
+        for name in "abc":
+            yield MaterialItem(
+                project_id=project_id, source_plugin="fake", source_path=f"fake://{name}", work_title=name,
+                content="Text.", content_hash=f"hash-{name}", domain=Domain.TEXT, content_type="text/plain",
+            )
+
+    def ingest_batch(self, project_id, _state, existing_hashes=None):
+        type(self).seen_hashes = existing_hashes
+        return list(self.fetch(project_id)), None
+
+    def estimate_count(self):
+        return 3
+
+    def get_updated_ats(self, _ids):
+        return {}
+
+    def get_new_work_ids(self, _existing):
+        return ["a", "b", "c"]
+
+    def fetch_by_ids(self, project_id, ids, **_kwargs):
+        return (i for i in self.fetch(project_id) if i.work_title in ids)
+
+
+@pytest.fixture
+def ingest(client, project_id, monkeypatch):
+    """Returns a function that ingests from the fake plugin through a given route."""
+    from unittest.mock import MagicMock
+
+    from verdikt.api.routers import batch_ingest, works
+
+    for module in (works, batch_ingest):
+        monkeypatch.setattr(module, "get_plugin", lambda _name: _FakePlugin)
+    monkeypatch.setattr(batch_ingest, "resolve_embedder", lambda *a, **k: MagicMock())
+    monkeypatch.setattr(batch_ingest, "PipelineRunner", MagicMock())
+    base = f"/api/projects/{project_id}"
+
+    def run(route: str) -> None:
+        if route == "batch":
+            client.post(f"{base}/batch-ingest/reset")
+            resp = client.post(f"{base}/batch-ingest/start/stream")
+        elif route == "update":
+            resp = client.post(f"{base}/works/update-plugin/stream")
+        else:
+            path = "ingest-plugin/stream" if route == "stream" else "ingest-plugin"
+            resp = client.post(f"{base}/works/{path}", json={"plugin_name": "fake", "config": {}})
+        assert resp.status_code in (200, 201)
+        assert '"error"' not in resp.text
+
+    return run
+
+
+def _works(client, project_id) -> dict[str, dict]:
+    items = client.get(f"/api/projects/{project_id}/works").json()["items"]
+    return {w["work_title"]: w for w in items}
+
+
+@pytest.mark.parametrize("route", ["plain", "stream", "update", "batch"])
+@pytest.mark.parametrize("remember", [True, False])
+def test_remembered_deletion_is_skipped_on_every_ingest_route(client, project_id, ingest, route, remember):
+    ingest("plain")
+    b = _works(client, project_id)["b"]["id"]
+    client.post(f"/api/projects/{project_id}/works/bulk-delete", json={"ids": [b], "remember": remember})
+    ingest(route)
+    assert ("b" in _works(client, project_id)) is not remember
+    assert {"a", "c"} <= set(_works(client, project_id))
+
+
+def test_batch_ingest_does_not_download_ignored_works(client, project_id, ingest):
+    ingest("plain")
+    seq = _works(client, project_id)["b"]["project_seq"]
+    client.delete(f"/api/projects/{project_id}/works/{seq}?remember=true")
+    ingest("batch")
+    # A known hash is what tells a plugin to skip the download
+    assert _FakePlugin.seen_hashes["fake://b"] == "hash-b"
+
+
+def test_forget_ignored_allows_reimport(client, project_id, ingest):
+    ingest("plain")
+    ids = [w["id"] for w in _works(client, project_id).values()]
+    base = f"/api/projects/{project_id}/works"
+    client.post(f"{base}/bulk-delete", json={"ids": ids, "remember": True})
+    ignored = {i["work_title"]: i["id"] for i in client.get(f"{base}/ignored").json()}
+    assert set(ignored) == {"a", "b", "c"}
+
+    assert client.delete(f"{base}/ignored", params={"id": ignored["a"]}).json() == {"forgotten": 1}
+    ingest("plain")
+    assert set(_works(client, project_id)) == {"a"}
+
+    assert client.delete(f"{base}/ignored").json() == {"forgotten": 2}
+    ingest("plain")
+    assert set(_works(client, project_id)) == {"a", "b", "c"}
+
+
+def test_ignored_works_are_per_project(client, project_id, ingest):
+    ingest("plain")
+    client.delete(f"/api/projects/{project_id}/works/1?remember=true")
+    other = client.post("/api/projects", json={"name": "Other", "domain": "text"}).json()["id"]
+    assert client.get(f"/api/projects/{other}/works/ignored").json() == []
+    client.delete(f"/api/projects/{other}/works/ignored")
+    assert len(client.get(f"/api/projects/{project_id}/works/ignored").json()) == 1
+
+
+# ── Thumbnails ────────────────────────────────────────────────────────────────
+
+def _jpeg(size: tuple[int, int]) -> bytes:
+    import io
+
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.new("RGB", size, "red").save(out, "JPEG")
+    return out.getvalue()
+
+
+def _add_image(mem_engine, project_id: str, content: bytes, chunk: bytes | None = None) -> str:
+    with Session(mem_engine) as s:
+        item = SQLiteMaterialStore(s).save(MaterialItem(
+            project_id=project_id, source_plugin="fake", content=content,
+            domain=Domain.IMAGE, content_type="image/jpeg",
+        ))
+        if chunk:
+            SQLiteChunkStore(s).save_many([
+                Chunk(project_id=project_id, material_item_id=item.id, content=chunk, position=0, size=1)
+            ])
+        s.commit()
+        return item.id
+
+
+@pytest.mark.parametrize("on_chunk", [False, True])
+def test_thumbnail_is_small_and_uncached(client, project_id, mem_engine, on_chunk):
+    import io
+
+    from PIL import Image
+
+    jpeg = _jpeg((1200, 600))
+    item_id = _add_image(mem_engine, project_id, *((b"", jpeg) if on_chunk else (jpeg,)))
+    resp = client.get(f"/api/projects/{project_id}/works/{item_id}/thumbnail")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "image/jpeg"
+    assert resp.headers["cache-control"] == "no-store"
+    assert Image.open(io.BytesIO(resp.content)).size == (192, 96)
+
+
+def test_thumbnail_404s(client, project_id, mem_engine):
+    broken = _add_image(mem_engine, project_id, b"not an image")
+    empty = _add_image(mem_engine, project_id, b"")
+    text = _add_work(mem_engine, project_id, "text")
+    other = client.post("/api/projects", json={"name": "Other", "domain": "image"}).json()["id"]
+    foreign = _add_image(mem_engine, other, _jpeg((10, 10)))
+    for item_id in (broken, empty, text, foreign, "unknown"):
+        assert client.get(f"/api/projects/{project_id}/works/{item_id}/thumbnail").status_code == 404
+
+
 # ── Plugin API ────────────────────────────────────────────────────────────────
 
 def test_list_plugins(client):

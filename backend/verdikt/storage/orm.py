@@ -138,6 +138,20 @@ class DiscoveryRatingRow(Base):
     rated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class IgnoredSourceRow(Base):
+    """A deleted work that plugin ingests must not bring back."""
+    __tablename__ = "ignored_sources"
+    __table_args__ = (UniqueConstraint("project_id", "source_plugin", "source_path"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    source_plugin: Mapped[str] = mapped_column(String, nullable=False)
+    source_path: Mapped[str] = mapped_column(String, nullable=False)
+    work_title: Mapped[str | None] = mapped_column(String, nullable=True)
+    content_hash: Mapped[str | None] = mapped_column(String, nullable=True)
+    ignored_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class PluginBatchStateRow(Base):
     """Persistent state for the batched ingest protocol — one row per (project, plugin)."""
     __tablename__ = "plugin_batch_states"

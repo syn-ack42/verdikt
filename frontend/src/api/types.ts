@@ -336,6 +336,15 @@ export interface WorkStats {
 
 export type MaterialItemWithStats = MaterialItem & WorkStats
 
+/** A deleted work that plugin ingests skip. */
+export interface IgnoredSource {
+  id: string
+  source_plugin: string
+  source_path: string
+  work_title: string | null
+  ignored_at: string
+}
+
 export interface WorksListResponse {
   total: number
   total_chunks: number

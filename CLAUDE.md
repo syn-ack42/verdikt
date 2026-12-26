@@ -93,6 +93,8 @@ The repo ships a production-ready multi-stage `Dockerfile` and `docker-compose.y
 
 **Ollama:** expected on the host; `docker-compose.yml` sets `host.docker.internal:11434` with `extra_hosts: host.docker.internal:host-gateway` for Linux compatibility.
 
+**Updating the server:** `./update.sh` pulls `main`, builds the image, stops the app, copies `_data` to `../verdikt-backups/_data-<stamp>`, starts the new version and waits for its health check. Only then are older backups and `rollback-<stamp>` images made by the script removed. The backup from just before the deploy stays, so a direct rollback is possible; the script prints the commands. After a failed deploy nothing is removed, and the last good state is kept until a deploy succeeds and through that deploy.
+
 ## Desktop distribution
 
 `distribution/` is an isolated subdirectory (never imported by core) that ships three Docker Compose variants, a tkinter setup wizard, a pystray system-tray launcher, and platform installer scripts.
@@ -349,6 +351,18 @@ Plugins that source remote content (e.g. Immich) can store only a reference at i
 The LLM judge (`inference/judge.py`) emits a 4th return value: a neutral factual description of the chunk (1–2 sentences, no evaluative language). Return signature: `(scores, overall, explanations, description)`. Stored in `ChunkRow.description` (nullable TEXT). Written by AI rater and live preview endpoint; surfaced as a caption in the rating interface, work detail modal, work list (first chunk's description as a collapsible one-liner), and the rated-chunks modal edit view.
 
 In the work detail modal, each chunk block is collapsible: clicking the header (`▸`/`▾` toggle) hides the content area. The description remains visible below the header even when collapsed.
+
+## Deleting works
+
+- `DELETE /api/projects/{id}/works/{ref}` (single) and `POST /api/projects/{id}/works/bulk-delete` (`{ids: [...]}` → `{deleted: N}`; IDs outside the project are ignored) share `_delete_items()` in `works.py`, which also removes chunks, embeddings, ratings and discovery ratings.
+- Bulk delete takes material item IDs, not `project_seq`: the highest sequence number is reused after deletion.
+- Both take `remember` (default `false`; the UI asks). Remembered works go into `ignored_sources`, keyed by plugin + `source_path`, and every plugin ingest path skips them. Without it, a later ingest re-adds the work, as the source is untouched. New ingest paths must apply `SQLiteIgnoredSourceStore.without_ignored()`.
+- `GET /works/ignored` lists remembered deletions; `DELETE /works/ignored[?id=]` forgets one or all.
+- Ingesting explicit storage paths (`POST /works/ingest`) does not check the list.
+
+## Thumbnails
+
+`GET /api/projects/{id}/works/{item_id}/thumbnail` returns a 192 px JPEG for image works, built on request from the stored bytes. It is sent with `Cache-Control: no-store`, because content is encrypted at rest and must not end up in the browser's disk cache.
 
 ## Per-chunk AI rating
 
