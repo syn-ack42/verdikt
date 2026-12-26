@@ -1,7 +1,7 @@
 """Immich plugin — fetch photos from a self-hosted Immich instance.
 
 Supports three source types:
-  album   — all assets in a specific album (by album UUID)
+  album   — all assets in a specific album (by album link or UUID)
   search  — photos matching a natural-language query (Immich smart search)
   all     — all photos in the library (paginated)
 
@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import ClassVar
@@ -94,8 +95,8 @@ class ImmichPlugin(PluginBase):
                             },
                             "album_id": {
                                 "type": "string",
-                                "title": "Album ID",
-                                "description": "Immich album UUID (for type=album)",
+                                "title": "Album link or ID",
+                                "description": "Paste the album's address from Immich, or just its ID (for type=album)",
                             },
                             "query": {
                                 "type": "string",
@@ -269,8 +270,7 @@ class ImmichPlugin(PluginBase):
             max_items = int(source.get("max_items") or _DEFAULT_MAX_ITEMS)
             if src_type == "album":
                 try:
-                    album_id = source.get("album_id", "")
-                    data = self._get(f"/api/albums/{album_id}?withoutAssets=true").json()
+                    data = self._get(f"/api/albums/{_album_id(source)}?withoutAssets=true").json()
                     total += min(data.get("assetCount", 0), max_items)
                 except Exception:
                     unknown = True
@@ -452,10 +452,7 @@ class ImmichPlugin(PluginBase):
         using it: their search only covers the user's own and partner assets, so it
         would miss other people's photos in shared albums.
         """
-        album_id = (source.get("album_id") or "").strip()
-        if not album_id:
-            raise ValueError("album source has no album ID")
-        return self._get(f"/api/albums/{album_id}").json().get("assets")
+        return self._get(f"/api/albums/{_album_id(source)}").json().get("assets")
 
     def _search_page(self, source: dict, page: int, size: int) -> tuple[list[dict], bool]:
         """Fetch one page of a source via the search API. Returns (assets, has_next_page)."""
@@ -463,7 +460,7 @@ class ImmichPlugin(PluginBase):
         path = "/api/search/metadata"
         body: dict = {"type": "IMAGE", "page": page, "size": size}
         if src_type == "album":
-            body["albumIds"] = [(source.get("album_id") or "").strip()]
+            body["albumIds"] = [_album_id(source)]
         elif src_type == "search":
             # Free-text queries only exist on the smart endpoint; /search/metadata
             # silently ignores `query` and returns the whole library.
@@ -538,6 +535,19 @@ class ImmichPlugin(PluginBase):
                 "file_created_at": asset.get("fileCreatedAt", ""),
             },
         )
+
+
+def _album_id(source: dict) -> str:
+    """The source's album ID, taken from an Immich album link if one was entered."""
+    value = (source.get("album_id") or "").strip()
+    if not value:
+        raise ValueError("album source has no album ID")
+    link = re.search(r"(?:^|/)albums/([\w-]+)", value)
+    if link:
+        return link.group(1)
+    if not re.fullmatch(r"[\w-]+", value):
+        raise ValueError("not an album link or ID; open the album in Immich and copy its address (.../albums/<id>)")
+    return value
 
 
 def _error_detail(exc: Exception) -> str:

@@ -88,6 +88,25 @@ def test_album_is_ingested_on_every_major_version(immich, major):
     assert [i.source_path for i in _plugin(ALBUM).fetch("p")] == _paths(120)
 
 
+@pytest.mark.parametrize("major", [2, 3, 4])
+@pytest.mark.parametrize("value", [
+    " album-1 ",
+    "https://photos.example.com/albums/album-1",
+    "https://photos.example.com/albums/album-1/",
+    "https://photos.example.com/albums/album-1?at=a1#x",
+    "https://photos.example.com/albums/album-1/photos/a1",
+    "photos.example.com/immich/albums/album-1",
+    "/albums/album-1",
+])
+def test_album_link_is_accepted(immich, major, value):
+    _use(immich, major, 5)
+    plugin = _plugin({"type": "album", "album_id": value})
+    assert _ingest_all(plugin) == _paths(5)
+    assert [i.source_path for i in plugin.fetch("p")] == _paths(5)
+    assert plugin.estimate_count() == 5
+    assert all(b["albumIds"] == ["album-1"] for _, b in immich.searches())
+
+
 def test_album_on_v3_filters_search_by_album(immich):
     _use(immich, 3, 5)
     _ingest_all(_plugin(ALBUM))
@@ -129,6 +148,10 @@ def test_max_items_neither_duplicates_nor_skips(immich, major, source, max_items
 
 @pytest.mark.parametrize("source, message", [
     ({"type": "album"}, "no album ID"),
+    ({"type": "album", "album_id": "https://photos.example.com/share/abc"}, "not an album link or ID"),
+    ({"type": "album", "album_id": "https://photos.example.com/photos/a1"}, "not an album link or ID"),
+    ({"type": "album", "album_id": "https://photos.example.com/albums"}, "not an album link or ID"),
+    ({"type": "album", "album_id": "Summer holidays"}, "not an album link or ID"),
     ({"type": "search", "query": " "}, "no query"),
 ])
 def test_incomplete_source_raises(immich, source, message):

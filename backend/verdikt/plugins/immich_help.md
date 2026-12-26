@@ -31,7 +31,7 @@ Fetches photos from a self-hosted [Immich](https://immich.app) instance and brin
 ### Album
 Fetches the photos in a specific Immich album, up to **Max items**.
 
-Set **Source type** to `album` and provide the album's UUID (find it in the Immich album URL: `.../albums/<uuid>`).
+Set **Source type** to `album` and paste the album's address from Immich (`.../albums/<id>`), or just the ID. Share links (`.../share/...`) don't work, because they don't contain the album ID.
 
 ### Search
 Fetches the photos that best match a description, using Immich smart search.
