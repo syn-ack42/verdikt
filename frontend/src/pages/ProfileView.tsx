@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
-import type { DimensionProfile, PreferenceProfile } from '../api/types'
+import type { CrystalliseStatus, DimensionProfile, PreferenceProfile } from '../api/types'
 
 const CRYSTALLISE_MESSAGES = [
   'Analysing your ratings…',
@@ -13,6 +13,10 @@ const CRYSTALLISE_MESSAGES = [
   'Writing overall profile…',
   'Almost there…',
 ]
+
+// Long enough for a server restart
+const RECONNECT_ATTEMPTS = 60
+const RECONNECT_DELAY_MS = 3000
 
 function CrystalliseProgress() {
   const [pos, setPos] = useState(0)
@@ -91,15 +95,75 @@ export default function ProfileView() {
   const [streamError, setStreamError] = useState<string | null>(null)
   const [streamWarnings, setStreamWarnings] = useState<string[]>([])
   const [isStreamRunning, setIsStreamRunning] = useState(false)
+  const [reconnecting, setReconnecting] = useState(false)
+  const discardEdits = useRef(false)  // confirmed when the build was started
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+
+  const showLastResult = (result: CrystalliseStatus['last_result']) => {
+    if (result) {
+      setStreamError(result.error)
+      setStreamWarnings(result.warnings)
+    } else {
+      setStreamError('The build stopped before it finished, probably because the server was restarted.')
+    }
+    qc.invalidateQueries({ queryKey: ['profile', projectId] })
+    qc.invalidateQueries({ queryKey: ['profile-versions', projectId] })
+    qc.invalidateQueries({ queryKey: ['projects', projectId] })
+    if (result && !result.error && discardEdits.current) {
+      setEditedDims(null)
+      setEditedSummary(null)
+      setDirty(false)
+    }
+    discardEdits.current = false
+  }
+
+  // The build goes on without the stream. Ask the server how it is doing; while it runs,
+  // the status query follows it.
+  const followBuild = async (started: boolean, cause: string) => {
+    setReconnecting(true)
+    try {
+      for (let attempt = 0; attempt < RECONNECT_ATTEMPTS && mounted.current; attempt++) {
+        if (attempt > 0) await new Promise(resolve => setTimeout(resolve, RECONNECT_DELAY_MS))
+        let status: CrystalliseStatus
+        try {
+          status = await qc.fetchQuery({
+            queryKey: ['crystallise-status', projectId],
+            queryFn: () => api.profile.crystalliseStatus(projectId!),
+            staleTime: 0,
+          })
+        } catch {
+          continue
+        }
+        if (status.running) return
+        // Without the start event, the last result may belong to an earlier build
+        if (started) showLastResult(status.last_result)
+        else setStreamError(cause)
+        return
+      }
+      setStreamError('The connection to the server was lost. The build may still be running: reload the page to check.')
+    } finally {
+      setReconnecting(false)
+    }
+  }
 
   const startCrystalliseStream = async () => {
     setIsStreamRunning(true)
     setStreamError(null)
     setStreamWarnings([])
     setStreamTokens(null)
+    discardEdits.current = true
+    let started = false
+    let finished = false
+    let lost: string | null = null
     try {
       await api.profile.crystalliseStream(projectId!, (e: unknown) => {
         const ev = e as { type: string; prompt?: number; completion?: number; profile?: PreferenceProfile; message?: string; warnings?: string[] }
+        if (ev.type === 'started') started = true
+        if (ev.type === 'done' || ev.type === 'error') finished = true
         if (ev.type === 'progress') {
           setStreamTokens({ prompt: ev.prompt ?? 0, completion: ev.completion ?? 0 })
         } else if (ev.type === 'done' && ev.profile) {
@@ -115,12 +179,17 @@ export default function ProfileView() {
           setStreamError(ev.message ?? 'Crystallisation failed')
         }
       })
+      if (!finished) lost = 'The connection was closed.'
     } catch (err: unknown) {
-      setStreamError((err as Error).message ?? 'Crystallisation failed')
-    } finally {
-      setIsStreamRunning(false)
-      setStreamTokens(null)
+      const { message, status } = err as Error & { status?: number }
+      // 409: a build is already running. 502/504: the proxy gave up, not Verdikt.
+      if (status !== undefined && ![409, 502, 504].includes(status)) setStreamError(message)
+      else if (!finished) lost = message
     }
+    if (lost !== null) await followBuild(started, lost)
+    else discardEdits.current = false
+    setIsStreamRunning(false)
+    setStreamTokens(null)
   }
 
   const save = useMutation({
@@ -152,14 +221,16 @@ export default function ProfileView() {
   const serverRunning = !isStreamRunning && (crystalStatus?.running ?? false)
   const isCrystallising = isStreamRunning || serverRunning
 
+  const buildTokens = streamTokens ?? (serverRunning && crystalStatus?.tokens_prompt
+    ? { prompt: crystalStatus.tokens_prompt, completion: crystalStatus.tokens_completion }
+    : null)
+
   const prevServerRunning = useRef(false)
   useEffect(() => {
-    if (prevServerRunning.current && !serverRunning) {
-      qc.invalidateQueries({ queryKey: ['profile', projectId] })
-      qc.invalidateQueries({ queryKey: ['profile-versions', projectId] })
-    }
+    // Only when the server says so: a new stream also ends serverRunning
+    if (prevServerRunning.current && crystalStatus?.running === false) showLastResult(crystalStatus.last_result)
     prevServerRunning.current = serverRunning
-  }, [serverRunning, projectId, qc])
+  }, [serverRunning, crystalStatus]) // eslint-disable-line react-hooks/exhaustive-deps
 
   if (isLoading) return <p style={{ padding: 24 }}>Loading…</p>
 
@@ -369,9 +440,13 @@ export default function ProfileView() {
       {isCrystallising && (
         <>
           <CrystalliseProgress />
-          {streamTokens && (
+          {reconnecting ? (
+            <p style={{ margin: '-16px 0 16px', fontSize: 12, color: '#b45309' }}>
+              Connection lost. Checking whether the build is still running…
+            </p>
+          ) : buildTokens && (
             <p style={{ margin: '-16px 0 16px', fontSize: 12, color: 'var(--text-muted)' }}>
-              {streamTokens.prompt.toLocaleString()} prompt · {streamTokens.completion.toLocaleString()} completion tokens processed
+              {buildTokens.prompt.toLocaleString()} prompt · {buildTokens.completion.toLocaleString()} completion tokens processed
             </p>
           )}
         </>
