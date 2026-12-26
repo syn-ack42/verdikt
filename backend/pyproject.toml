@@ -61,3 +61,6 @@ filterwarnings = [
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["verdikt*"]
+
+[tool.setuptools.package-data]
+"verdikt.plugins" = ["*.md"]
