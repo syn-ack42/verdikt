@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from collections import OrderedDict
 from collections.abc import Generator
 from datetime import datetime, timezone
@@ -53,22 +54,30 @@ def _enrich_config(plugin_name: str, config: dict, backend: StorageBackend, doma
     return config
 
 
-def _friendly_error(exc: Exception) -> str:
+def _source_name(plugin_cls) -> str:
+    """Human-readable name of a plugin's content source, e.g. "AO3" or "Immich"."""
+    title = plugin_cls.config_schema().get("title") or plugin_cls.plugin_name
+    return title.removesuffix(" Plugin")
+
+
+def _friendly_error(exc: Exception, source: str) -> str:
     """Convert low-level network exceptions into human-readable messages."""
     msg = str(exc)
     msg_lower = msg.lower()
-    if "timed out" in msg_lower or "operation timed out" in msg_lower or "curl: (28)" in msg:
-        return "AO3 did not respond in time. The site may be slow or temporarily unavailable — please wait a moment and try again."
+    if "timed out" in msg_lower or "curl: (28)" in msg:
+        return f"{source} did not respond in time. It may be slow or temporarily unavailable — please wait a moment and try again."
     if "curl: (6)" in msg or "could not resolve" in msg_lower or "name or service not known" in msg_lower:
-        return "Could not reach AO3 — check your internet connection and try again."
+        return f"Could not find {source} — check the address and your network connection, then try again."
     if "curl: (35)" in msg or "ssl" in msg_lower or "certificate" in msg_lower:
-        return "Secure connection to AO3 failed. Try again in a moment."
+        return f"Secure connection to {source} failed. Try again in a moment."
     if "curl: (7)" in msg or "failed to connect" in msg_lower or "connection refused" in msg_lower:
-        return "Could not connect to AO3. The site may be down — try again later."
-    if "429" in msg or "too many requests" in msg_lower:
-        return "AO3 rate-limited this request. Wait a few minutes before trying again."
-    if "403" in msg or "forbidden" in msg_lower:
-        return "AO3 blocked the request (403 Forbidden). Try again later."
+        return f"Could not connect to {source}. It may be down — try again later."
+    # Whole numbers only: URLs and UUIDs in the message can contain these digits.
+    if re.search(r"(?<![\w-])429(?![\w-])", msg) or "too many requests" in msg_lower:
+        return f"{source} rate-limited this request. Wait a few minutes before trying again."
+    if re.search(r"(?<![\w-])403(?![\w-])", msg) or "forbidden" in msg_lower:
+        # Keep the original text: it may name the cause, e.g. a missing API key permission.
+        return f"{source} refused the request: {msg}"
     return f"Unexpected error: {msg}"
 
 
@@ -612,7 +621,7 @@ def ingest_from_plugin_stream(
                 yield f"data: {json.dumps({'work': label, 'status': status, 'added': added, 'updated': updated, 'skipped': skipped})}\n\n"
         except Exception as exc:
             log.exception("ingest-plugin stream error for project %s", proj.id)
-            yield f"data: {json.dumps({'error': _friendly_error(exc)})}\n\n"
+            yield f"data: {json.dumps({'error': _friendly_error(exc, _source_name(cls))})}\n\n"
             return
         yield f"data: {json.dumps({'complete': True, 'added': added, 'updated': updated, 'skipped': skipped})}\n\n"
 
@@ -733,7 +742,7 @@ def update_from_plugin_stream(
 
         except Exception as exc:
             log.exception("update-plugin stream error for project %s", proj.id)
-            yield f"data: {json.dumps({'error': _friendly_error(exc)})}\n\n"
+            yield f"data: {json.dumps({'error': _friendly_error(exc, _source_name(cls))})}\n\n"
             return
         finally:
             _running_updates.pop(proj.id, None)

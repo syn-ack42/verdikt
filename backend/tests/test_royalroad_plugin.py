@@ -650,12 +650,12 @@ def test_fetch_deduplicates_ids():
     fake_item.project_id = ""
 
     with patch.object(plugin, "_get_fiction_ids_from_browse", return_value=["11111", "22222"]), \
-         patch.object(plugin, "_fetch_fiction", return_value=fake_item), \
+         patch.object(plugin, "_fetch_fiction", return_value=fake_item) as mock_fetch, \
          patch.object(plugin, "_delay"):
-        items = list(plugin.fetch("proj1"))
+        list(plugin.fetch("proj1"))
 
-    fetched_ids = [plugin._fetch_fiction.call_args_list[i][0][0] for i in range(plugin._fetch_fiction.call_count)]
-    assert fetched_ids.count("11111") == 1
+    fetched_ids = [call.args[0] for call in mock_fetch.call_args_list]
+    assert fetched_ids == ["11111", "22222"]
 
 
 def test_fetch_sets_project_id():

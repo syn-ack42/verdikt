@@ -279,7 +279,7 @@ Fetch photos from a self-hosted [Immich](https://immich.app) instance (v1.90+). 
 - **Immich URL** — base URL of your instance (e.g. `http://192.168.1.10:2283`)
 - **API Key** — generate one in Immich › Account Settings › API Keys
 - **Image storage** — `preview` (~200 KB, default), `thumbnail` (~30 KB), or `none` (always fetch live; requires Immich reachable at rating time)
-- **Sources** — one or more of: `album` (by album UUID), `search` (metadata query), or `all` (entire library up to a cap)
+- **Sources** — one or more of: `album` (by album UUID), `search` (natural-language smart search), or `all` (entire library up to a cap)
 
 After rating and running AI Rating, the **Write back** button pushes Verdikt scores (as Immich star ratings 1–5) and LLM-generated descriptions back to each photo asset. For full details, open the **Help** page in the plugin config dialog.
 
