@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react'
 import { useNavigate, useOutletContext } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
+import { useIsMobile } from '../hooks/useIsMobile'
 import type { ModelCatalogEntry, User } from '../api/types'
 
 const TYPE_LABELS: Record<string, string> = { llm: 'LLM', embedding: 'Embedding' }
@@ -18,6 +19,7 @@ function Badge({ label, color }: { label: string; color: string }) {
 export default function AdminModels() {
   const { user: me } = useOutletContext<{ user: User }>()
   const navigate = useNavigate()
+  const compact = useIsMobile(1060)  // too narrow for the table: show each model as a block
   const qc = useQueryClient()
   const [editing, setEditing] = useState<ModelCatalogEntry | null>(null)
   const [editForm, setEditForm] = useState<Partial<ModelCatalogEntry>>({})
@@ -180,7 +182,7 @@ export default function AdminModels() {
   )
 
   return (
-    <div style={{ maxWidth: 860, margin: '0 auto', padding: 'clamp(12px, 4vw, 24px)' }}>
+    <div style={{ maxWidth: 1060, margin: '0 auto', padding: 'clamp(12px, 4vw, 24px)' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 20, flexWrap: 'wrap' }}>
         <button onClick={() => navigate('/')} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#6b7de0', padding: 0 }}>
           ← Projects
@@ -210,13 +212,13 @@ export default function AdminModels() {
             Sync failed: {String(sync.error)}
           </p>
         )}
-        <div style={{ display: 'flex', gap: 8, marginTop: 10, alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: 8, marginTop: 10, alignItems: 'center', flexWrap: 'wrap' }}>
           <input
             type={showOllamaKey ? 'text' : 'password'}
             value={ollamaKey}
             onChange={e => setOllamaKey(e.target.value)}
             placeholder="Bearer token or API key (optional)…"
-            style={{ flex: 1, padding: '6px 10px', borderRadius: 4, border: '1px solid var(--border)', background: 'var(--bg)', color: 'var(--text)', fontSize: 13 }}
+            style={{ flex: '1 1 200px', minWidth: 0, padding: '6px 10px', borderRadius: 4, border: '1px solid var(--border)', background: 'var(--bg)', color: 'var(--text)', fontSize: 13 }}
           />
           <button
             onClick={() => setShowOllamaKey(v => !v)}
@@ -270,13 +272,13 @@ export default function AdminModels() {
             {syncVenice.isPending ? 'Syncing…' : '↻ Sync Venice models'}
           </button>
         </div>
-        <div style={{ display: 'flex', gap: 8, marginTop: 10, alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: 8, marginTop: 10, alignItems: 'center', flexWrap: 'wrap' }}>
           <input
             type={showVeniceKey ? 'text' : 'password'}
             value={veniceKey}
             onChange={e => setVeniceKey(e.target.value)}
             placeholder="Venice API key…"
-            style={{ flex: 1, padding: '6px 10px', borderRadius: 4, border: '1px solid var(--border)', background: 'var(--bg)', color: 'var(--text)', fontSize: 13 }}
+            style={{ flex: '1 1 200px', minWidth: 0, padding: '6px 10px', borderRadius: 4, border: '1px solid var(--border)', background: 'var(--bg)', color: 'var(--text)', fontSize: 13 }}
           />
           <button
             onClick={() => setShowVeniceKey(v => !v)}
@@ -327,13 +329,13 @@ export default function AdminModels() {
             {syncOpenRouter.isPending ? 'Syncing…' : '↻ Sync OpenRouter models'}
           </button>
         </div>
-        <div style={{ display: 'flex', gap: 8, marginTop: 10, alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: 8, marginTop: 10, alignItems: 'center', flexWrap: 'wrap' }}>
           <input
             type={showOpenRouterKey ? 'text' : 'password'}
             value={openRouterKey}
             onChange={e => setOpenRouterKey(e.target.value)}
             placeholder="OpenRouter API key (sk-or-…)"
-            style={{ flex: 1, padding: '6px 10px', borderRadius: 4, border: '1px solid var(--border)', background: 'var(--bg)', color: 'var(--text)', fontSize: 13 }}
+            style={{ flex: '1 1 200px', minWidth: 0, padding: '6px 10px', borderRadius: 4, border: '1px solid var(--border)', background: 'var(--bg)', color: 'var(--text)', fontSize: 13 }}
           />
           <button
             onClick={() => setShowOpenRouterKey(v => !v)}
@@ -392,7 +394,8 @@ export default function AdminModels() {
       )}
 
       {models && models.length > 0 && sorted.length > 0 && (() => {
-        const GRID_COLS = '1fr 70px 60px 90px 90px 70px 100px 60px 80px 60px'
+        const TABLE_WIDTH = compact ? undefined : 992
+        const GRID_COLS = 'minmax(200px, 1fr) 66px 70px 80px 84px 84px 100px 76px 76px 56px'
         const getGroupKey = (source: string) => (source === 'ollama' || source === 'local') ? 'local' : source
         const SOURCE_GROUPS = [
           { key: 'local', label: 'Local / Ollama', color: '#666' },
@@ -405,49 +408,87 @@ export default function AdminModels() {
           ...otherSources.map(s => ({ key: s, label: s, color: '#666' })),
         ]
 
-        const renderModelRow = (m: ModelCatalogEntry, last: boolean) => (
-          <div key={m.id} style={{ borderBottom: last ? 'none' : '1px solid var(--border)', opacity: m.enabled ? 1 : 0.6, minWidth: 800 }}>
-            <div style={{ display: 'grid', gridTemplateColumns: GRID_COLS, gap: 8, padding: '10px 14px 4px', alignItems: 'center' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                <span style={{ fontWeight: 500, fontSize: 13, wordBreak: 'break-word' }}>{m.display_name}</span>
-                {m.single_image && <span title="Accepts one image per request. Can't be used for image projects."><Badge label="One image only" color="#c00" /></span>}
-              </div>
-              <span><Badge label={TYPE_LABELS[m.type] ?? m.type} color={m.type === 'llm' ? '#6b7de0' : '#059669'} /></span>
-              <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{DOMAIN_LABELS[m.domain] ?? m.domain}</span>
-              <span style={{ fontSize: 12 }}>{m.parameter_size ?? '—'}</span>
-              <span style={{ fontSize: 12 }}>{m.context_length ? `${(m.context_length / 1000).toFixed(0)}k` : '—'}</span>
-              <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{m.quantization ?? '—'}</span>
-              <span style={{ fontSize: 11 }}>
-                {m.input_cost_usd_per_mtok != null || m.output_cost_usd_per_mtok != null ? (
-                  <span title={`Input: $${m.input_cost_usd_per_mtok ?? '?'} / Output: $${m.output_cost_usd_per_mtok ?? '?'} per million tokens`}>
-                    <span style={{ color: 'var(--text)' }}>${m.input_cost_usd_per_mtok?.toFixed(2) ?? '?'}</span>
-                    <span style={{ color: 'var(--text-muted)' }}> / ${m.output_cost_usd_per_mtok?.toFixed(2) ?? '?'}</span>
-                  </span>
-                ) : '—'}
-              </span>
-              <span>
-                <button
-                  onClick={() => update.mutate({ id: m.id, body: { enabled: !m.enabled } })}
-                  style={{ padding: '3px 8px', fontSize: 11, borderRadius: 3, border: '1px solid var(--border)', cursor: 'pointer', background: m.enabled ? 'rgba(5,150,105,0.12)' : 'none', color: m.enabled ? '#059669' : 'var(--text-muted)' }}
-                >
-                  {m.enabled ? 'On' : 'Off'}
-                </button>
-              </span>
-              <span>
-                {m.type === 'llm' && (
-                  m.single_image && m.domain === 'image'
-                    ? <span title="Can't be the default for image projects" style={{ fontSize: 11, color: 'var(--text-muted)' }}>{m.is_default ? 'Not usable' : '—'}</span>
-                    : m.is_default
-                    ? <span style={{ fontSize: 11, color: '#c08020', fontWeight: 600 }}>★ Default</span>
-                    : m.enabled
-                      ? <button onClick={() => update.mutate({ id: m.id, body: { is_default: true } })} style={{ padding: '3px 8px', fontSize: 11, borderRadius: 3, border: '1px solid var(--border)', background: 'none', cursor: 'pointer', color: 'var(--text-muted)' }}>Set</button>
-                      : null
-                )}
-              </span>
-              <span>
-                <button onClick={() => openEdit(m)} style={{ padding: '3px 8px', fontSize: 11, borderRadius: 3, border: '1px solid var(--border)', background: 'none', cursor: 'pointer' }}>Edit</button>
-              </span>
+        const renderModelRow = (m: ModelCatalogEntry, last: boolean) => {
+          const name = (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <span style={{ fontWeight: 500, fontSize: 13, wordBreak: 'break-word' }}>{m.display_name}</span>
+              {m.single_image && <span title="Accepts one image per request. Can't be used for image projects."><Badge label="One image only" color="#c00" /></span>}
             </div>
+          )
+          const type = (
+            <span><Badge label={TYPE_LABELS[m.type] ?? m.type} color={m.type === 'llm' ? '#6b7de0' : '#059669'} /></span>
+          )
+          const cost = (
+            <span style={{ fontSize: 11 }}>
+              {m.input_cost_usd_per_mtok != null || m.output_cost_usd_per_mtok != null ? (
+                <span title={`Input: $${m.input_cost_usd_per_mtok ?? '?'} / Output: $${m.output_cost_usd_per_mtok ?? '?'} per million tokens`}>
+                  <span style={{ color: 'var(--text)' }}>${m.input_cost_usd_per_mtok?.toFixed(2) ?? '?'}</span>
+                  <span style={{ color: 'var(--text-muted)' }}> / ${m.output_cost_usd_per_mtok?.toFixed(2) ?? '?'}</span>
+                </span>
+              ) : '—'}
+            </span>
+          )
+          const enabledToggle = (
+            <span>
+              <button
+                onClick={() => update.mutate({ id: m.id, body: { enabled: !m.enabled } })}
+                style={{ padding: '3px 8px', fontSize: 11, borderRadius: 3, border: '1px solid var(--border)', cursor: 'pointer', background: m.enabled ? 'rgba(5,150,105,0.12)' : 'none', color: m.enabled ? '#059669' : 'var(--text-muted)' }}
+              >
+                {m.enabled ? 'On' : 'Off'}
+              </button>
+            </span>
+          )
+          const defaultControl = (
+            <span>
+              {m.type === 'llm' && (
+                m.single_image && m.domain === 'image'
+                  ? <span title="Can't be the default for image projects" style={{ fontSize: 11, color: 'var(--text-muted)' }}>{m.is_default ? 'Not usable' : '—'}</span>
+                  : m.is_default
+                  ? <span style={{ fontSize: 11, color: '#c08020', fontWeight: 600 }}>★ Default</span>
+                  : m.enabled
+                    ? <button onClick={() => update.mutate({ id: m.id, body: { is_default: true } })} style={{ padding: '3px 8px', fontSize: 11, borderRadius: 3, border: '1px solid var(--border)', background: 'none', cursor: 'pointer', color: 'var(--text-muted)' }}>Set</button>
+                    : null
+              )}
+            </span>
+          )
+          const editButton = (
+            <span>
+              <button onClick={() => openEdit(m)} style={{ padding: '3px 8px', fontSize: 11, borderRadius: 3, border: '1px solid var(--border)', background: 'none', cursor: 'pointer' }}>Edit</button>
+            </span>
+          )
+          return (
+          <div key={m.id} style={{ borderBottom: last ? 'none' : '1px solid var(--border)', opacity: m.enabled ? 1 : 0.6, minWidth: TABLE_WIDTH }}>
+            {compact ? (
+              <div style={{ padding: '10px 14px 8px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {name}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '4px 12px', flexWrap: 'wrap', fontSize: 12, color: 'var(--text-muted)' }}>
+                  {type}
+                  <span>{DOMAIN_LABELS[m.domain] ?? m.domain}</span>
+                  {m.parameter_size && <span>{m.parameter_size}</span>}
+                  {m.context_length && <span>{(m.context_length / 1000).toFixed(0)}k context</span>}
+                  {m.quantization && <span>{m.quantization}</span>}
+                  {(m.input_cost_usd_per_mtok != null || m.output_cost_usd_per_mtok != null) && <span>{cost} per Mtok</span>}
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12, fontSize: 12, color: 'var(--text-muted)' }}>
+                  <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>Enabled {enabledToggle}</span>
+                  {m.type === 'llm' && (m.enabled || m.is_default) && <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>{!m.is_default && 'Default'} {defaultControl}</span>}
+                  <span style={{ marginLeft: 'auto' }}>{editButton}</span>
+                </div>
+              </div>
+            ) : (
+              <div style={{ display: 'grid', gridTemplateColumns: GRID_COLS, gap: 8, padding: '10px 14px 4px', alignItems: 'center' }}>
+                {name}
+                {type}
+                <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{DOMAIN_LABELS[m.domain] ?? m.domain}</span>
+                <span style={{ fontSize: 12 }}>{m.parameter_size ?? '—'}</span>
+                <span style={{ fontSize: 12 }}>{m.context_length ? `${(m.context_length / 1000).toFixed(0)}k` : '—'}</span>
+                <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{m.quantization ?? '—'}</span>
+                {cost}
+                {enabledToggle}
+                {defaultControl}
+                {editButton}
+              </div>
+            )}
             {(m.id !== m.display_name || m.description || m.privacy) && (
               <div style={{ padding: '0 14px 8px', display: 'flex', flexDirection: 'column', gap: 3 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -465,24 +506,36 @@ export default function AdminModels() {
               </div>
             )}
           </div>
-        )
+          )
+        }
 
         return (
           <div style={{ border: '1px solid var(--border)', borderRadius: 8, overflow: 'hidden' }}>
             <div style={{ overflowX: 'auto' }}>
-              {/* Sticky column header */}
-              <div style={{ display: 'grid', gridTemplateColumns: GRID_COLS, gap: 8, padding: '8px 14px', fontSize: 11, color: 'var(--text-muted)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.5, borderBottom: '1px solid var(--border)', background: 'var(--surface, rgba(128,128,128,0.04))', minWidth: 800 }}>
-                <SortHeader col="display_name">Model</SortHeader>
-                <SortHeader col="type">Type</SortHeader>
-                <SortHeader col="domain">Domain</SortHeader>
-                <SortHeader col="parameter_size">Params</SortHeader>
-                <SortHeader col="context_length">Context</SortHeader>
-                <span>Quant</span>
-                <SortHeader col="input_cost" title="Input / output USD per million tokens">Cost/Mtok</SortHeader>
-                <SortHeader col="enabled">Enabled</SortHeader>
-                <span>Default</span>
-                <span />
-              </div>
+              {compact ? (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 14px', padding: '8px 14px', fontSize: 11, color: 'var(--text-muted)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.5, background: 'var(--surface, rgba(128,128,128,0.04))' }}>
+                  <SortHeader col="display_name">Model</SortHeader>
+                  <SortHeader col="type">Type</SortHeader>
+                  <SortHeader col="domain">Domain</SortHeader>
+                  <SortHeader col="parameter_size">Params</SortHeader>
+                  <SortHeader col="context_length">Context</SortHeader>
+                  <SortHeader col="input_cost" title="Input / output USD per million tokens">Cost/Mtok</SortHeader>
+                  <SortHeader col="enabled">Enabled</SortHeader>
+                </div>
+              ) : (
+                <div style={{ display: 'grid', gridTemplateColumns: GRID_COLS, gap: 8, padding: '8px 14px', fontSize: 11, color: 'var(--text-muted)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.5, borderBottom: '1px solid var(--border)', background: 'var(--surface, rgba(128,128,128,0.04))', minWidth: TABLE_WIDTH }}>
+                  <SortHeader col="display_name">Model</SortHeader>
+                  <SortHeader col="type">Type</SortHeader>
+                  <SortHeader col="domain">Domain</SortHeader>
+                  <SortHeader col="parameter_size">Params</SortHeader>
+                  <SortHeader col="context_length">Context</SortHeader>
+                  <span>Quant</span>
+                  <SortHeader col="input_cost" title="Input / output USD per million tokens">Cost/Mtok</SortHeader>
+                  <SortHeader col="enabled">Enabled</SortHeader>
+                  <span>Default</span>
+                  <span />
+                </div>
+              )}
 
               {allGroups.map(group => {
                 const groupModels = sorted.filter(m => getGroupKey(m.source ?? '') === group.key)
@@ -500,7 +553,7 @@ export default function AdminModels() {
                         background: `${group.color}0a`,
                         borderBottom: collapsed ? 'none' : '1px solid var(--border)',
                         borderTop: '1px solid var(--border)',
-                        minWidth: 800,
+                        minWidth: TABLE_WIDTH,
                       }}
                     >
                       <span style={{ fontSize: 11, color: group.color, flexShrink: 0 }}>
