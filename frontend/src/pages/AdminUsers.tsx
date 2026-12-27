@@ -94,8 +94,8 @@ export default function AdminUsers() {
               borderBottom: i < users.length - 1 ? '1px solid var(--border)' : 'none',
               background: u.id === me.id ? 'var(--surface, rgba(128,128,128,0.04))' : 'transparent',
             }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <div style={{ flex: '1 1 260px', minWidth: 0 }}>
                   <div style={{ fontWeight: 500, fontSize: 14, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {u.email}
                     {u.id === me.id && <span style={{ marginLeft: 8, fontSize: 11, color: '#6b7de0' }}>you</span>}
@@ -115,7 +115,7 @@ export default function AdminUsers() {
                     )}
                   </div>
                 </div>
-                <div style={{ display: 'flex', gap: 6, flexShrink: 0, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   <button
                     onClick={() => { setGrantModal({ userId: u.id, email: u.email }); setGrantAmount('10000'); setGrantExpiry(''); setGrantNote('') }}
                     style={btnStyle('#2e7d32')}
